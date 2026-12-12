@@ -431,8 +431,14 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         return;
       }
       if (_shuffleOrder.isNotEmpty && !_isTransitionFading) {
-          // Only correct on natural auto-advance (index + 1).
-        final isAutoAdvance = prevPhysical != null && index == prevPhysical + 1;
+        // Only correct on natural auto-advance (index + 1). A song that is
+        // already the planned position was reached by our own seek (a DJ
+        // fade or the virtual advance): mpv can report its index after that
+        // seek completed, and "correcting" it skipped the song, e.g. one
+        // queued with Play next, which sits at physical index + 1.
+        final isAutoAdvance = prevPhysical != null &&
+            index == prevPhysical + 1 &&
+            _physicalToVirtual[index] != _shufflePos;
         if (isAutoAdvance &&
             !_useNativeShuffleOrder &&
             player.loopMode == LoopMode.off &&
