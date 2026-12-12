@@ -15,6 +15,8 @@ import '../../shared/widgets/section_header.dart';
 import '../../shared/widgets/song_selection.dart';
 import '../../shared/widgets/song_tile.dart';
 import '../playlists/playlist_dialogs.dart';
+import '../player/page_mini_player.dart';
+import '../../shared/widgets/collection_app_bar.dart';
 
 /// A song list opened from the Library overview (Liked songs, Recently
 /// added): title, stats, Play / Shuffle / Save as playlist / Download, and
@@ -89,10 +91,7 @@ class _SongCollectionScreenState extends ConsumerState<SongCollectionScreen> {
     final appBar = selecting
         ? SliverToBoxAdapter(
             child: SongSelectionAppBar(selection: _selection, songs: songs))
-        : SliverAppBar.medium(
-            title: Text(widget.title),
-            pinned: true,
-          );
+        : collectionSliverAppBar(context, widget.title);
 
     return PopScope(
       canPop: !selecting,
@@ -100,6 +99,7 @@ class _SongCollectionScreenState extends ConsumerState<SongCollectionScreen> {
         if (!didPop) _selection.clear();
       },
       child: Scaffold(
+        bottomNavigationBar: const PageMiniPlayer(),
         body: async.when(
           skipLoadingOnReload: true,
           loading: () => CustomScrollView(slivers: [

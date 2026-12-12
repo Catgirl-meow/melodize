@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:melodize/core/audio/shuffle_mode.dart';
 import 'package:melodize/core/models/song.dart';
+import 'package:melodize/core/providers.dart';
 import 'package:melodize/features/library/library_screen.dart';
 import 'package:melodize/main.dart' as app;
 
@@ -88,14 +89,36 @@ void main() {
     await tapVisible(tester, find.byTooltip('More'));
     await tapVisible(tester, find.text('Select all'));
     await pumpUntil(tester, find.text('6 selected'));
-    final Song electro1 = songTile(tester, 'Electro 1');
-    final Song electro2 = songTile(tester, 'Electro 2');
     await tapVisible(tester, find.byTooltip('Cancel selection'));
-    await tester.enterText(field.first, 'Deletable');
-    await pumpUntil(tester, songRow('Deletable 1'));
-    final Song deletable1 = songTile(tester, 'Deletable 1');
-    final Song deletable2 = songTile(tester, 'Deletable 2');
+
+    // A second search after the selection filters the list again.
+    await tester.enterText(field.first, 'Rock');
+    try {
+      await pumpUntil(tester, songRow('Rock 1'));
+    } on TestFailure {
+      final texts = find
+          .byType(Text)
+          .hitTestable()
+          .evaluate()
+          .map((e) => (e.widget as Text).data)
+          .whereType<String>()
+          .join(' | ');
+      final fields = find
+          .byType(TextField)
+          .evaluate()
+          .map((e) => (e.widget as TextField).controller?.text)
+          .join(' / ');
+      fail('second Library search: fields [$fields]; on screen: $texts');
+    }
+    expect(songRow('Electro 1'), findsNothing);
     await tester.enterText(field.first, '');
+
+    final library = await container(tester).read(allSongsProvider.future);
+    Song byTitle(String t) => library.firstWhere((s) => s.title == t);
+    final electro1 = byTitle('Electro 1');
+    final electro2 = byTitle('Electro 2');
+    final deletable1 = byTitle('Deletable 1');
+    final deletable2 = byTitle('Deletable 2');
 
     // ── Play next, normal order: the queued song is what plays ──
     await h.loadQueue([electro1, electro2]);

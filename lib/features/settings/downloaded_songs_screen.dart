@@ -6,6 +6,8 @@ import '../../core/providers.dart';
 import '../../shared/utils/snack.dart';
 import '../../shared/widgets/cover_art_image.dart';
 import '../../shared/widgets/song_tile.dart';
+import '../player/page_mini_player.dart';
+import '../../shared/widgets/collection_app_bar.dart';
 
 enum _DownloadedSongFilter { all, lossless, lossy }
 
@@ -255,14 +257,12 @@ class _DownloadedSongsScreenState extends ConsumerState<DownloadedSongsScreen> {
     final activeDownloads = ref.read(downloadNotifierProvider);
 
     return Scaffold(
+      bottomNavigationBar: const PageMiniPlayer(),
       body: NestedScrollView(
         headerSliverBuilder: (_, __) => [
-          SliverAppBar.medium(
-            title: const Text('Downloaded songs'),
-            pinned: true,
-            backgroundColor: scheme.surface,
-            surfaceTintColor: Colors.transparent,
-          ),
+          collectionSliverAppBar(context, 'Downloaded songs',
+              backgroundColor: scheme.surface,
+              surfaceTintColor: Colors.transparent),
         ],
         body: songsAsync.when(
           loading: () => const Center(child: CircularProgressIndicator()),
