@@ -14,6 +14,7 @@ import 'artist/artist_discography.dart';
 import 'artist/artist_portrait.dart';
 import 'artist/artist_sections.dart';
 import '../../shared/theme/motion.dart';
+import '../player/page_mini_player.dart';
 
 /// Width from which the page splits into an identity pane and content.
 const double kArtistWideBreakpoint = 900;
@@ -51,6 +52,7 @@ class ArtistDetailScreen extends ConsumerWidget {
       data: theme,
       child: Builder(
         builder: (context) => Scaffold(
+          bottomNavigationBar: const PageMiniPlayer(),
           body: LayoutBuilder(
             builder: (context, c) => c.maxWidth >= kArtistWideBreakpoint
                 ? _WideLayout(artist: artist, imageUrl: imageUrl)

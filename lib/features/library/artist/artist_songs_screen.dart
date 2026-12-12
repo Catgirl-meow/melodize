@@ -9,6 +9,7 @@ import '../../../shared/utils/song_actions.dart';
 import '../../../shared/widgets/error_notice.dart';
 import '../../../shared/widgets/song_tile.dart';
 import '../../playlists/add_to_playlist_sheet.dart';
+import '../../player/page_mini_player.dart';
 
 enum ArtistSongsOrder { mostPlayed, byAlbum, title, newest, downloaded }
 
@@ -111,6 +112,7 @@ class _ArtistSongsScreenState extends ConsumerState<ArtistSongsScreen> {
         if (!didPop) setState(_selected.clear);
       },
       child: Scaffold(
+        bottomNavigationBar: const PageMiniPlayer(),
         appBar: AppBar(
           backgroundColor: _selecting ? scheme.secondaryContainer : null,
           leading: _selecting

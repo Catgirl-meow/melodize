@@ -79,7 +79,12 @@ keep them for the few things that should stand out. Body text stays regular.
   title bar with Add to playlist, Play next, Add to queue and an overflow (Download, Select all).
 - **Wide (≥ 900 px):** a 288 px sidebar (Overview, Liked songs, Downloaded, Recently added,
   Albums, Artists, Songs, then every playlist) beside the content. Songs dragged from the content
-  can be dropped on a playlist in the sidebar (`SongDragScope`).
+  can be dropped on a playlist in the sidebar (`SongDragScope`). The sidebar alone says Library;
+  every pane opens with the same 64 px title bar naming what it shows (Overview, Songs, Liked
+  songs, ...; `collectionSliverAppBar` gives collection pages that bar as panes and the medium
+  bar as pushed pages). Typing in the sidebar search on a collection pane moves to Overview;
+  focusing it doesn't. Narrowing below the breakpoint with a collection or playlist open
+  opens it as a page.
 
 ## Playlists
 
@@ -93,9 +98,15 @@ keep them for the few things that should stand out. Body text stays regular.
 
 ## Detail pages
 
-Album and playlist pages share `DetailActions`: Play (filled) and Shuffle (tonal) at
-48 px, plus a tonal download icon button where a bulk download exists. Album tracks show the
-track number in the cover slot.
+Album, playlist and collection pages (Liked songs, Recently added) share `PlayButtonGroup`:
+a wide Play pill, square tonal Shuffle, then the page's own actions and Download. Play and
+Shuffle stay on the page. Album tracks show the track number in the cover slot.
+
+Pages pushed above the shell (album, playlist, artist, artist songs, collections, Downloaded
+songs) carry `PageMiniPlayer` as their `bottomNavigationBar` while a song is loaded: the
+shell's mini player in the user's style (floating card, or the classic bar continuing into the
+system navigation inset), opening Now Playing as a route above the page so Back returns there.
+As a pane of the wide Library (first route) a page shows none; the shell's is on screen.
 
 ## Artist page
 

@@ -16,6 +16,7 @@ import '../../shared/widgets/song_tile.dart';
 import '../playlists/playlist_dialogs.dart';
 import '../playlists/playlist_edit_screen.dart';
 import '../playlists/song_picker_screen.dart';
+import '../player/page_mini_player.dart';
 
 /// "32 songs · 2 h 4 min · updated today", plus who owns a locked playlist.
 String playlistSubtitle(Playlist p, List<Song>? songs, String? user) {
@@ -223,6 +224,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
         if (!didPop) _selection.clear();
       },
       child: Scaffold(
+        bottomNavigationBar: const PageMiniPlayer(),
         body: Stack(
           children: [
             CustomScrollView(
