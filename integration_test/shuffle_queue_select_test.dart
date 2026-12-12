@@ -91,8 +91,12 @@ void main() {
     await pumpUntil(tester, find.text('6 selected'));
     await tapVisible(tester, find.byTooltip('Cancel selection'));
 
-    // A second search after the selection filters the list again.
-    await tester.enterText(field.first, 'Rock');
+    // A second search after the selection filters the list again. Set the
+    // text directly: enterText into a field that already holds a query does
+    // not reach it in the test harness (see searchSong in helpers.dart).
+    void setQuery(String q) =>
+        tester.widget<TextField>(field.first).controller!.text = q;
+    setQuery('Rock');
     try {
       await pumpUntil(tester, songRow('Rock 1'));
     } on TestFailure {
@@ -111,7 +115,7 @@ void main() {
       fail('second Library search: fields [$fields]; on screen: $texts');
     }
     expect(songRow('Electro 1'), findsNothing);
-    await tester.enterText(field.first, '');
+    setQuery('');
 
     final library = await container(tester).read(allSongsProvider.future);
     Song byTitle(String t) => library.firstWhere((s) => s.title == t);
