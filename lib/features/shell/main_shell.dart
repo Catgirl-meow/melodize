@@ -41,6 +41,10 @@ class _MainShellState extends ConsumerState<MainShell>
   // switch drop. Only the dock / NavigationBar and the IndexedStack listen.
   final _tab = ValueNotifier<int>(0);
   late final AnimationController _playerAnim;
+  // Whether Now Playing is (even partly) on screen. It is an overlay, not a
+  // route, so system Back must be told to close it instead of leaving the
+  // app. A notifier keeps the PopScope from rebuilding on every frame.
+  final _playerOpen = ValueNotifier<bool>(false);
   // The shell's own messenger. MainShell's context sits *above* it, so
   // ScaffoldMessenger.of(context) would find the app's root messenger, which
   // has no Scaffold while the shell is showing, and every snack was dropped.
@@ -66,7 +70,7 @@ class _MainShellState extends ConsumerState<MainShell>
     _playerAnim = AnimationController(
       vsync: this,
       duration: Motion.enter.duration,
-    );
+    )..addListener(() => _playerOpen.value = _playerAnim.value > 0.01);
     HardwareKeyboard.instance.addHandler(_handleNavKey);
   }
 
@@ -74,6 +78,7 @@ class _MainShellState extends ConsumerState<MainShell>
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleNavKey);
     _playerAnim.dispose();
+    _playerOpen.dispose();
     _tab.dispose();
     super.dispose();
   }
@@ -420,7 +425,7 @@ class _MainShellState extends ConsumerState<MainShell>
       ),
     );
 
-    return ScaffoldMessenger(
+    final shell = ScaffoldMessenger(
         key: _messengerKey,
         child: Stack(
       children: [
@@ -505,6 +510,19 @@ class _MainShellState extends ConsumerState<MainShell>
           ),
       ],
     )); // Stack / ScaffoldMessenger
+
+    // System Back (Android) closes Now Playing first, like Escape does.
+    return ValueListenableBuilder<bool>(
+      valueListenable: _playerOpen,
+      builder: (_, open, child) => PopScope(
+        canPop: !open,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _closePlayer();
+        },
+        child: child!,
+      ),
+      child: shell,
+    );
   }
 }
 
