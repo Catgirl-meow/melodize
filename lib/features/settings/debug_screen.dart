@@ -10,6 +10,7 @@ import '../../core/providers.dart';
 import '../../core/utils/platform_info.dart';
 import '../../shared/utils/snack.dart';
 import '../../widgets/grouped_list_tile.dart';
+import 'log_viewer_screen.dart';
 
 /// Settings → Debug: tools for diagnosing and tuning the app on a real
 /// device, where release builds can't be inspected over adb.
@@ -62,6 +63,17 @@ class _DebugScreenState extends ConsumerState<DebugScreen> {
         children: [
           GroupedSection(
             children: [
+              ListTile(
+                leading: const Icon(Icons.receipt_long_rounded),
+                title: const Text('Logs'),
+                subtitle: const Text(
+                    'Network failures, download errors and crashes, '
+                    'also saved to melodize.log'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const LogViewerScreen()),
+                ),
+              ),
               ListTile(
                 leading: const Icon(Icons.ios_share_rounded),
                 title: const Text('Export listening history'),

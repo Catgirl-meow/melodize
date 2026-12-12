@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/downloads/download_files.dart';
 import '../../core/api/navidrome_client.dart';
@@ -103,8 +104,9 @@ mixin DownloadPollingMixin<T extends ConsumerStatefulWidget>
         return;
       }
       if (s == 'error') {
+        final err = (status['error'] as String?) ?? 'unknown error';
+        debugPrint('[Downloads] companion job $jobId failed: $err');
         if (mounted) {
-          final err = (status['error'] as String?) ?? 'unknown error';
           // Friendly error messages for common failure modes.
           final msg = _friendlyDownloadError(err);
           showStyledSnack(context, msg,
@@ -112,8 +114,9 @@ mixin DownloadPollingMixin<T extends ConsumerStatefulWidget>
         }
         return;
       }
-    } catch (_) {
+    } catch (e) {
       // Keep polling on transient errors. Warn after 3 failures (~30 s).
+      debugPrint('[Downloads] polling companion job $jobId failed: $e');
       _consecutiveErrors++;
       if (_consecutiveErrors >= 3 && !_connectionLostSnackShown && mounted) {
         _connectionLostSnackShown = true;
@@ -161,7 +164,12 @@ String _friendlyDownloadError(String err) {
   final lower = err.toLowerCase();
   if (lower.contains('unreachable from server') ||
       lower.contains('server network or proxy')) {
-    return 'Deezer unreachable from server — check server network or VPN';
+    // Newer companions put the cause in parentheses, e.g.
+    // "(Deezer answered HTTP 403 via deezer_proxy — this IP is likely
+    // blocked)". Keep it: it is the part that says what to fix.
+    final cause = RegExp(r'unreachable from server \((.+)\)').firstMatch(err);
+    final why = cause == null ? '' : ': ${cause.group(1)}';
+    return 'Deezer unreachable from server$why — check server network or VPN';
   }
   if (lower.contains('session expired') || lower.contains('update your arl')) {
     return 'Deezer session expired — update ARL in Settings';
