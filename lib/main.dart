@@ -14,6 +14,8 @@ import 'core/db/database.dart';
 import 'core/models/song.dart';
 import 'core/providers.dart';
 import 'core/errors/app_errors.dart';
+import 'core/errors/app_log.dart';
+import 'core/utils/platform_dirs.dart';
 import 'core/utils/title_normalize.dart';
 import 'features/setup/setup_screen.dart';
 import 'features/shell/main_shell.dart';
@@ -21,6 +23,10 @@ import 'shared/theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  AppLog.install();
+  getAppStorageDirectory().then(AppLog.attachFile).catchError((Object e) {
+    AppErrors.report("Couldn't open the log file", e);
+  });
 
   if (defaultTargetPlatform == TargetPlatform.linux) {
     // prefetchPlaylist: mpv starts buffering the next track before the current

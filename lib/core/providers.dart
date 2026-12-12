@@ -366,9 +366,11 @@ final deezerArlStatusProvider = FutureProvider<DeezerArlStatus>((ref) async {
   try {
     final ok = await DeezerClient.validateArl(arl);
     return ok ? DeezerArlStatus.valid : DeezerArlStatus.invalid;
-  } on DioException {
-    return DeezerArlStatus.unreachable;
-  } catch (_) {
+  } catch (e) {
+    // Not a silent fallback: "unreachable" is the answer shown to the user,
+    // and the cause goes to the log (Settings → Debug → Logs).
+    debugPrint('[Deezer] ARL check from this device failed: '
+        '${describeError(e)} ($e)');
     return DeezerArlStatus.unreachable;
   }
 });

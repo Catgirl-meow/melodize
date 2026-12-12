@@ -150,16 +150,18 @@ def _deezer_proxy_args(cfg: dict) -> list[str]:
     return ["--proxy", proxy]
 
 
-def _validate_deezer_connectivity(arl: str, cfg: dict) -> tuple[bool, bool]:
+def _validate_deezer_connectivity(arl: str, cfg: dict) -> tuple[bool, bool, str]:
     """Test if the server can reach Deezer's API and if the ARL is valid.
 
     Uses curl subprocess for SOCKS5 proxy support (urllib doesn't support
     SOCKS natively without PySocks).
 
-    Returns (reachable, valid):
-      (True, True)   — ARL confirmed valid
-      (True, False)  — Deezer responded but ARL is expired/invalid
-      (False, False) — server cannot reach Deezer (empty body, timeout, etc.)
+    Returns (reachable, valid, reason):
+      (True, True, "")    — ARL confirmed valid
+      (True, False, "")   — Deezer responded but ARL is expired/invalid
+      (False, False, why) — server cannot reach Deezer; *why* says what
+                            happened (HTTP 403 from Deezer's edge, timeout,
+                            proxy refused...) and goes into the job error.
     """
     url = (
         'https://www.deezer.com/ajax/gw-light.php'
@@ -167,11 +169,14 @@ def _validate_deezer_connectivity(arl: str, cfg: dict) -> tuple[bool, bool]:
     )
     arl = arl.strip()
     if not is_valid_arl(arl):
-        return (True, False)
+        return (True, False, "")
+    via = " via deezer_proxy" if cfg.get("deezer_proxy", "").strip() else ""
     try:
         cmd = [
-            'curl', '-4', '-s', '-X', 'POST', '-d', '',
+            'curl', '-4', '-s', '-S', '-X', 'POST', '-d', '',
             '-H', 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+            # Status code on its own last line, after the body.
+            '-w', '\n%{http_code}',
             # Read the cookie from stdin so the ARL never shows up in `ps`.
             '-K', '-',
         ]
@@ -180,25 +185,39 @@ def _validate_deezer_connectivity(arl: str, cfg: dict) -> tuple[bool, bool]:
 
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15,
                                 input=f'cookie = "arl={arl}"\n')
-        body = result.stdout.strip()
-        if not body:
-            log.warning("Deezer API returned empty body — server IP may be blocked")
-            return (False, False)
+        body, _, code = result.stdout.rstrip().rpartition("\n")
+        if result.returncode != 0:
+            why = f"curl failed{via}: {result.stderr.strip() or f'exit {result.returncode}'}"
+            log.warning(f"Deezer connectivity check: {why}")
+            return (False, False, why)
+        if code != "200":
+            # Deezer's Akamai edge answers 403 "Access Denied" to IPs it
+            # blocks (datacenter ranges, Cloudflare WARP exits...).
+            snippet = " ".join(body.split())[:160]
+            why = f"Deezer answered HTTP {code}{via} — this IP is likely blocked"
+            log.warning(f"Deezer connectivity check: {why}: {snippet}")
+            return (False, False, why)
         data = json.loads(body)
         # If Deezer returns a gateway/API error, treat as unreachable
         # rather than "ARL expired" (the request itself failed).
         if 'error' in data and data['error']:
-            log.warning(f"Deezer API returned error: {data['error']}")
-            return (False, False)
+            why = f"Deezer API error{via}: {data['error']}"
+            log.warning(f"Deezer connectivity check: {why}")
+            return (False, False, why)
         user = data.get('results', {}).get('USER', {})
         user_id = user.get('USER_ID', 0)
         if isinstance(user_id, int) and user_id != 0:
-            return (True, True)   # ARL valid
+            return (True, True, "")   # ARL valid
         else:
-            return (True, False)  # ARL expired/invalid
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as e:
-        log.warning(f"Deezer connectivity check failed: {e}")
-        return (False, False)
+            return (True, False, "")  # ARL expired/invalid
+    except subprocess.TimeoutExpired:
+        why = f"Deezer did not answer within 15 s{via}"
+        log.warning(f"Deezer connectivity check: {why}")
+        return (False, False, why)
+    except (json.JSONDecodeError, OSError) as e:
+        why = f"unexpected answer from Deezer{via}: {e}"
+        log.warning(f"Deezer connectivity check: {why}")
+        return (False, False, why)
 
 
 def _write_deemix_arl(arl: str) -> None:
@@ -248,11 +267,11 @@ def _run_download_inner(job_id: str, url: str, cfg: dict, deezer_arl: str = "") 
         # Validate server-side Deezer connectivity before downloading.
         # This distinguishes "ARL expired" from "server can't reach Deezer"
         # (e.g. datacenter IP blocked by Deezer's bot protection).
-        reachable, arl_valid = _validate_deezer_connectivity(effective_arl, cfg)
+        reachable, arl_valid, why = _validate_deezer_connectivity(effective_arl, cfg)
         if not reachable:
             _update_job(job_id, status="error",
-                        error="Deezer unreachable from server — check server network or proxy")
-            log.error(f"[job {job_id}] Deezer API unreachable from companion server")
+                        error=f"Deezer unreachable from server ({why}) — check server network or proxy")
+            log.error(f"[job {job_id}] Deezer API unreachable from companion server: {why}")
             return
         if not arl_valid:
             _update_job(job_id, status="error",
