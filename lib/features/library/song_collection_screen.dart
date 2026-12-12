@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/audio/shuffle_mode.dart';
 import '../../core/db/database.dart' show PendingLike;
 import '../../core/library/library_overview.dart';
 import '../../core/models/song.dart';
@@ -80,8 +79,11 @@ class _SongCollectionScreenState extends ConsumerState<SongCollectionScreen> {
 
     Future<void> play({bool shuffle = false}) async {
       if (songs.isEmpty || handler == null) return;
-      if (shuffle) await handler.applyShuffleMode(ShuffleMode.shuffle);
-      await handler.loadQueue(songs);
+      if (shuffle) {
+        await handler.shuffleAndPlay(songs);
+      } else {
+        await handler.loadQueue(songs);
+      }
     }
 
     final appBar = selecting

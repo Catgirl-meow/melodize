@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/errors/app_errors.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/song.dart';
-import '../../core/audio/shuffle_mode.dart';
 import '../../core/providers.dart';
 import '../../shared/utils/formatting.dart';
 import '../../shared/utils/snack.dart';
@@ -171,8 +170,11 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
       if (list == null || list.isEmpty) return;
       final h = ref.read(audioHandlerNotifierProvider);
       if (h == null) return;
-      if (shuffle) await h.applyShuffleMode(ShuffleMode.shuffle);
-      await h.loadQueue(list);
+      if (shuffle) {
+        await h.shuffleAndPlay(list);
+      } else {
+        await h.loadQueue(list);
+      }
     }
 
     final header = DetailHeader(

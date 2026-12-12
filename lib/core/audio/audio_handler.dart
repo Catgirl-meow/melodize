@@ -433,6 +433,15 @@ class MelodizeAudioHandler extends BaseAudioHandler {
       if (_shuffleOrder.isNotEmpty && !_isTransitionFading) {
           // Only correct on natural auto-advance (index + 1).
         final isAutoAdvance = prevPhysical != null && index == prevPhysical + 1;
+        if (isAutoAdvance &&
+            !_useNativeShuffleOrder &&
+            player.loopMode == LoopMode.off &&
+            _physicalToVirtual[prevPhysical] == _shuffleOrder.length - 1) {
+          // The player ran past the end of the shuffled queue onto a song
+          // already played (the lead-time stop above came too late).
+          _finishVirtualQueue(prevPhysical);
+          return;
+        }
         if (isAutoAdvance) {
           final nextVp = _shufflePos + 1;
           if (nextVp < _shuffleOrder.length) {
@@ -811,6 +820,10 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     _shuffleOrder = [];
     _shufflePos = 0;
     _physicalToVirtual = {};
+    // A new queue gets a new order. The seed only keeps one queue's order
+    // stable across replanning; reused, every Shuffle in a session repeated
+    // the same order.
+    _shuffleSeed = null;
     if (_shuffleMode != ShuffleMode.off) {
       _ensureShuffleSeed();
     }
@@ -846,6 +859,15 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     }
   }
 
+  /// The Shuffle buttons: plays [songs] shuffled, starting with a random
+  /// song. loadQueue keeps the start song first, so starting at index 0
+  /// always opened with the list's first song.
+  Future<void> shuffleAndPlay(List<Song> songs) async {
+    if (songs.isEmpty) return;
+    await applyShuffleMode(ShuffleMode.shuffle);
+    await loadQueue(songs, startIndex: Random().nextInt(songs.length));
+  }
+
   Future<void> playNext(Song song) async {
     await _cancelCrossfade(resumeRendered: true);
     if (_config == null) return;
@@ -856,7 +878,17 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     _queue.playNext(song);
     _loadQueueSongs = List.from(_queue.songs);
     _invalidateSnapshotCaches();
-    await _playlistSource.insert(idx, _songToSource(song));
+    if (isDesktopPlatform && idx < _playlistSource.length) {
+      // just_audio_media_kit 2.1.0 inserts by appending and then moving
+      // index `length` (one past the end), so mpv kept the song at the end
+      // while just_audio placed it at idx: from then on the app and mpv
+      // disagreed on which song each index is, and the next song played was
+      // not the one queued. Its move() does pass mpv the right indices.
+      await _playlistSource.add(_songToSource(song));
+      await _playlistSource.move(_playlistSource.length - 1, idx);
+    } else {
+      await _playlistSource.insert(idx, _songToSource(song));
+    }
     if (hadVirtualOrder) {
       _insertIntoVirtualOrder(idx, _shufflePos + 1);
       _emitQueueSnapshot(immediate: true);
@@ -1672,12 +1704,26 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         return;
       }
       final vp = _physicalToVirtual[index];
-      if (vp == null || vp + 1 >= _shuffleOrder.length) return;
-      final next = _shuffleOrder[vp + 1];
-      // The natural advance already lands on the right song.
-      if (next == index + 1 || next < 0 || next >= _playlistSource.length) {
+      if (vp == null) return;
+      final length = _playlistSource.length;
+      final loopAll = player.loopMode == LoopMode.all;
+      final int next;
+      if (vp + 1 < _shuffleOrder.length) {
+        next = _shuffleOrder[vp + 1];
+      } else if (loopAll) {
+        next = _shuffleOrder.first;
+      } else {
+        // The last song of the shuffled queue. Unless it is also physically
+        // last (the player then completes by itself), mpv would go on to
+        // physical index + 1, a song already played.
+        if (index >= length - 1) return;
+        _virtualAdvanceFrom = index;
+        _finishVirtualQueue(index);
         return;
       }
+      // The natural advance already lands on the right song.
+      final natural = index + 1 < length ? index + 1 : (loopAll ? 0 : -1);
+      if (next == natural || next < 0 || next >= length) return;
       _virtualAdvanceFrom = index;
       if (_crossfadeActive && _crossfadeNextIndex == next) {
         // A DJ fade-out that runs into the end of the song: hand over now.
@@ -1688,7 +1734,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         return;
       }
       if (_isTransitionFading) return;
-      _shufflePos = vp + 1;
+      _shufflePos = _physicalToVirtual[next] ?? vp + 1;
       _seekingVirtual = true;
       player
           .seek(Duration.zero, index: next)
@@ -1697,6 +1743,22 @@ class MelodizeAudioHandler extends BaseAudioHandler {
       _queue.setCurrentIndex(next);
       _emitQueueSnapshot(immediate: true);
     });
+  }
+
+  /// Linux: the shuffled queue ran out on [index], which is not the last
+  /// song of the physical playlist. End there as any queue ends: paused at
+  /// the start of that song, so Play replays it.
+  void _finishVirtualQueue(int index) {
+    _seekingVirtual = true;
+    player
+        .pause()
+        .then((_) => player.seek(Duration.zero, index: index))
+        .catchError((Object e) => debugPrint('End of shuffled queue: $e'))
+        .whenComplete(() => _seekingVirtual = false);
+    _queue.setCurrentIndex(index);
+    final vp = _physicalToVirtual[index];
+    if (vp != null) _shufflePos = vp;
+    _emitQueueSnapshot(immediate: true);
   }
 
   void _initScrobbling() {

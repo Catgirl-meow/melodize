@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/album.dart';
-import '../../core/audio/shuffle_mode.dart';
 import '../../core/providers.dart';
 import '../../shared/widgets/error_notice.dart';
 import '../../shared/utils/song_actions.dart';
@@ -52,8 +51,7 @@ class AlbumDetailScreen extends ConsumerWidget {
                   : () async {
                       final h = ref.read(audioHandlerNotifierProvider);
                       if (h == null) return;
-                      await h.applyShuffleMode(ShuffleMode.shuffle);
-                      await h.loadQueue(songs);
+                      await h.shuffleAndPlay(songs);
                       if (context.mounted) Navigator.pop(context);
                     },
               onDownload: () => downloadAlbum(context, ref, album),
