@@ -60,14 +60,18 @@ String visibleTexts() {
 }
 
 /// Pumps until [condition] holds (for state that has no widget to find).
+/// [describe], when given, adds the state seen at the timeout.
 Future<void> pumpUntilTrue(WidgetTester tester, bool Function() condition,
-    {String? reason, Duration timeout = const Duration(seconds: 30)}) async {
+    {String? reason,
+    Duration timeout = const Duration(seconds: 30),
+    String Function()? describe}) async {
   final end = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(end)) {
     await tester.pump(const Duration(milliseconds: 100));
     if (condition()) return;
   }
-  throw TestFailure('Timed out waiting for ${reason ?? 'condition'}');
+  throw TestFailure('Timed out waiting for ${reason ?? 'condition'}'
+      '${describe == null ? '' : ' (${describe()})'}');
 }
 
 /// Pumps frames for [d] without waiting for the app to settle.
@@ -176,8 +180,10 @@ Future<void> goBack(WidgetTester tester) async {
   await pumpFor(tester, const Duration(milliseconds: 600));
 }
 
-ProviderContainer container(WidgetTester tester) =>
-    ProviderScope.containerOf(tester.element(find.byType(MainShell)));
+// skipOffstage: false, because a pushed page (album, playlist) covers the
+// shell and leaves it offstage.
+ProviderContainer container(WidgetTester tester) => ProviderScope.containerOf(
+    tester.element(find.byType(MainShell, skipOffstage: false)));
 
 MelodizeAudioHandler handlerOf(WidgetTester tester) =>
     container(tester).read(audioHandlerNotifierProvider)!;

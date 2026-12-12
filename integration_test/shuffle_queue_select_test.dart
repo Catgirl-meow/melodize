@@ -40,7 +40,11 @@ void main() {
             h.player.playing &&
             h.player.processingState == ProcessingState.ready &&
             h.player.duration != null,
-        reason: '$title playing');
+        reason: '$title playing',
+        describe: () => 'now ${h.currentSong?.title}, '
+            'playing ${h.player.playing}, ${h.player.processingState}, '
+            '${h.player.position}/${h.player.duration}, '
+            'volume ${h.player.volume}');
 
     // The file the player really opened, by its length.
     void expectPlayingFile(String title, int seconds) {
