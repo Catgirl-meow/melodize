@@ -25,9 +25,12 @@ Then unpack the release and run it:
 
 ```sh
 mkdir -p ~/melodize
-tar -xzf melodize-*-linux-x64.tar.gz -C ~/melodize
+tar -xzf melodize-*-linux-x64.tar.gz -C ~/melodize --strip-components=1
 ~/melodize/melodize
 ```
+
+The archive holds a `bundle/` folder; `--strip-components=1` unpacks its contents straight
+into `~/melodize`. Keep the `lib/` and `data/` folders next to the `melodize` executable.
 
 If it fails to start, GTK 3 is missing (`apt install libgtk-3-0` or `pacman -S gtk3`).
 Settings, the library cache and downloads live in `~/.local/share/com.catgirl.melodize/`.

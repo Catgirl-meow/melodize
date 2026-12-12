@@ -9,7 +9,9 @@
 //   library's durations tell them apart: Electro 40 s, Deletable 15 s.
 // - A shuffled queue that runs out stops on its last song instead of going
 //   on to a song already played (Linux).
-// - Select all in Library → Songs with a search picks only the songs shown.
+//   Next there does not wrap to the first song while Repeat is off.
+// - Select all in Library → Songs with a search picks only the songs shown,
+//   and a search that hides every picked song disables the bulk actions.
 //
 // Run with scripts/test-linux.sh or scripts/test-android.sh (docs/testing.md).
 import 'package:flutter/material.dart';
@@ -99,13 +101,23 @@ void main() {
     await tapVisible(tester, find.byTooltip('More'));
     await tapVisible(tester, find.text('Select all'));
     await pumpUntil(tester, find.text('6 selected'));
-    await tapVisible(tester, find.byTooltip('Cancel selection'));
 
     // A second search after the selection filters the list again. Set the
     // text directly: enterText into a field that already holds a query does
     // not reach it in the test harness (see searchSong in helpers.dart).
     void setQuery(String q) =>
         tester.widget<TextField>(field.first).controller!.text = q;
+
+    // The search now hides every picked song: nothing to act on, so the
+    // bulk actions are off (they used to add 0 songs).
+    setQuery('Rock');
+    await pumpUntil(tester, find.text('0 selected'));
+    for (final action in ['Add to queue', 'Play next']) {
+      final button = tester.widget<IconButton>(find.ancestor(
+          of: find.byTooltip(action), matching: find.byType(IconButton)));
+      expect(button.onPressed, isNull, reason: '$action with 0 selected');
+    }
+    await tapVisible(tester, find.byTooltip('Cancel selection'));
     setQuery('Rock');
     try {
       await pumpUntil(tester, songRow('Rock 1'));
@@ -179,6 +191,15 @@ void main() {
     expect(h.player.playing, isFalse,
         reason: 'nothing already played starts after the queue ends');
     expect(h.currentSong?.title, lastTitle);
+
+    // Next at the end with Repeat off stays there instead of wrapping to the
+    // first song of the shuffled queue.
+    expect(h.player.loopMode, LoopMode.off);
+    await h.skipToNext();
+    await pumpFor(tester, const Duration(seconds: 1));
+    expect(h.currentSong?.title, lastTitle,
+        reason: 'Next on the last song with Repeat off');
+    expect(h.queueSnapshot.currentIndex, last);
 
     await h.applyShuffleMode(ShuffleMode.off);
   });

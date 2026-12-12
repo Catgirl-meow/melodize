@@ -104,7 +104,9 @@ class _MainShellState extends ConsumerState<MainShell>
         _tab.value = 3;
         return true;
       case LogicalKeyboardKey.escape:
-        if (_playerAnim.value > 0.01) {
+        // Not while a page covers the shell: its own Escape handling wins.
+        if (_playerAnim.value > 0.01 &&
+            ModalRoute.of(context)?.isCurrent != false) {
           _closePlayer();
           return true;
         }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers.dart';
@@ -76,12 +77,29 @@ class _NowPlayingPageState extends ConsumerState<_NowPlayingPage>
   void initState() {
     super.initState();
     _anim.animateTo(1, curve: Motion.enter.curve);
+    HardwareKeyboard.instance.addHandler(_handleKey);
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleKey);
     _anim.dispose();
     super.dispose();
+  }
+
+  /// Escape closes this player as it closes the shell's (desktop). Only
+  /// while it is the top route and no text field has focus.
+  bool _handleKey(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape) {
+      return false;
+    }
+    if (FocusManager.instance.primaryFocus?.context?.widget is EditableText) {
+      return false;
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
+    _close();
+    return true;
   }
 
   Future<void> _close() async {

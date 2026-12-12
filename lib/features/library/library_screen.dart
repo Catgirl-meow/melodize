@@ -37,25 +37,64 @@ class LibraryScreen extends StatefulWidget {
 }
 
 class _LibraryScreenState extends State<LibraryScreen> {
-  // The wide layout's open pane, kept here because resizing across the
-  // breakpoint swaps the layout widgets: a collection or playlist open in
-  // the wide pane is then pushed as a page on the phone layout instead of
-  // being dropped.
-  final _openPane = ValueNotifier<_Pane?>(null);
-
-  @override
-  void dispose() {
-    _openPane.dispose();
-    super.dispose();
-  }
+  // Kept here because resizing across the breakpoint swaps the layout
+  // widgets: see [_PaneMemory].
+  final _memory = _PaneMemory();
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
-      builder: (context, c) => c.maxWidth >= kLibraryWideBreakpoint
-          ? _WideLibrary(openPane: _openPane)
-          : _PhoneLibrary(openPane: _openPane),
+      builder: (context, c) {
+        _memory.inset = MediaQuery.sizeOf(context).width - c.maxWidth;
+        return c.maxWidth >= kLibraryWideBreakpoint
+            ? _WideLibrary(memory: _memory)
+            : _PhoneLibrary(memory: _memory);
+      },
     );
+  }
+}
+
+/// What survives a resize across the breakpoint, both ways: a collection or
+/// playlist open in the wide pane is pushed as a page on the phone layout,
+/// and that page, or one the phone layout opened, goes back into the pane
+/// when the window widens again instead of covering the sidebar (see
+/// [_PanePageRoute]).
+class _PaneMemory {
+  /// The wide layout's open pane.
+  _Pane? open;
+
+  /// Window width minus Library's own width, from the last layout.
+  double inset = 0;
+}
+
+/// A collection or playlist page pushed by the phone layout, tagged with
+/// the pane that shows the same thing in the wide layout. When the window
+/// widens past the breakpoint it hands its pane to the wide layout and
+/// removes itself. The page watches the width itself: Library under it is
+/// covered, so it is not laid out and its LayoutBuilder does not rebuild.
+class _PanePageRoute extends MaterialPageRoute<void> {
+  final _Pane pane;
+  final _PaneMemory memory;
+  _PanePageRoute(this.pane, this.memory, Widget page)
+      : super(builder: (_) => page);
+
+  bool _handedOver = false;
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation,
+      Animation<double> secondaryAnimation) {
+    final width = MediaQuery.sizeOf(context).width - memory.inset;
+    if (width >= kLibraryWideBreakpoint && !_handedOver) {
+      _handedOver = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!isActive) return;
+        memory.open = pane;
+        // Pages opened on top of it (an album from Downloaded) stay, and
+        // Back from them lands on Library with this pane open.
+        navigator?.removeRoute(this);
+      });
+    }
+    return super.buildPage(context, animation, secondaryAnimation);
   }
 }
 
@@ -67,8 +106,8 @@ void _push(BuildContext context, Widget page) =>
 // Phone
 
 class _PhoneLibrary extends ConsumerStatefulWidget {
-  final ValueNotifier<_Pane?> openPane;
-  const _PhoneLibrary({required this.openPane});
+  final _PaneMemory memory;
+  const _PhoneLibrary({required this.memory});
 
   @override
   ConsumerState<_PhoneLibrary> createState() => _PhoneLibraryState();
@@ -92,11 +131,11 @@ class _PhoneLibraryState extends ConsumerState<_PhoneLibrary>
     _searchController.addListener(_changed);
     // The window just narrowed past the breakpoint with a collection or
     // playlist open in the wide pane: open it as a page, as phones do.
-    final open = widget.openPane.value;
+    final open = widget.memory.open;
     if (open != null && open is! _ViewPane) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        widget.openPane.value = null;
+        widget.memory.open = null;
         final tab = ShellTabScope.selectedOf(context);
         if (tab != null && tab != ShellTabScope.library) return;
         switch (open) {
@@ -149,15 +188,22 @@ class _PhoneLibraryState extends ConsumerState<_PhoneLibrary>
         .update(prefs.copyWith(libraryView: view.name));
   }
 
+  void _pushPane(_Pane pane, Widget page) {
+    final route = _PanePageRoute(pane, widget.memory, page);
+    Navigator.of(context, rootNavigator: true).push(route);
+  }
+
   @override
-  void openPlaylist(Playlist playlist) =>
-      _push(context, PlaylistDetailScreen(playlist: playlist));
+  void openPlaylist(Playlist playlist) => _pushPane(
+      _PlaylistPane(playlist), PlaylistDetailScreen(playlist: playlist));
   @override
-  void openLiked() => _push(context, const LikedSongsScreen());
+  void openLiked() => _pushPane(const _LikedPane(), const LikedSongsScreen());
   @override
-  void openDownloaded() => _push(context, const DownloadedSongsScreen());
+  void openDownloaded() =>
+      _pushPane(const _DownloadedPane(), const DownloadedSongsScreen());
   @override
-  void openRecentlyAdded() => _push(context, const RecentlyAddedScreen());
+  void openRecentlyAdded() =>
+      _pushPane(const _RecentPane(), const RecentlyAddedScreen());
   @override
   void openAlbum(Album album) => _push(context, AlbumDetailScreen(album: album));
   @override
@@ -333,8 +379,8 @@ class _PlaylistPane extends _Pane {
 }
 
 class _WideLibrary extends ConsumerStatefulWidget {
-  final ValueNotifier<_Pane?> openPane;
-  const _WideLibrary({required this.openPane});
+  final _PaneMemory memory;
+  const _WideLibrary({required this.memory});
 
   @override
   ConsumerState<_WideLibrary> createState() => _WideLibraryState();
@@ -344,7 +390,7 @@ class _WideLibraryState extends ConsumerState<_WideLibrary>
     implements LibraryNavigator {
   final _selection = SongSelection();
   final _searchController = TextEditingController();
-  late _Pane _pane = widget.openPane.value ??
+  late _Pane _pane = widget.memory.open ??
       _ViewPane(libraryViewFromName(
           ref.read(preferencesNotifierProvider).libraryView));
 
@@ -375,7 +421,7 @@ class _WideLibraryState extends ConsumerState<_WideLibrary>
 
   void _show(_Pane pane) {
     _selection.clear();
-    widget.openPane.value = pane;
+    widget.memory.open = pane;
     setState(() => _pane = pane);
   }
 
