@@ -92,7 +92,9 @@ class SongSelectionAppBar extends ConsumerWidget implements PreferredSizeWidget 
         IconButton(
           tooltip: 'Play next',
           icon: const Icon(Icons.queue_play_next_rounded),
-          onPressed: () async {
+          // Every picked id can be hidden by a filter: then there is nothing
+          // to act on, and the actions are disabled.
+          onPressed: picked.isEmpty ? null : () async {
             // playNext puts each song right after the current one, so feed
             // them last-first to keep the picked order.
             for (final s in picked.reversed) {
@@ -107,7 +109,7 @@ class SongSelectionAppBar extends ConsumerWidget implements PreferredSizeWidget 
         IconButton(
           tooltip: 'Add to queue',
           icon: const Icon(Icons.add_to_queue_rounded),
-          onPressed: () async {
+          onPressed: picked.isEmpty ? null : () async {
             for (final s in picked) {
               await handler?.addToQueue(s);
             }
@@ -143,7 +145,7 @@ class SongSelectionAppBar extends ConsumerWidget implements PreferredSizeWidget 
                 contentPadding: EdgeInsets.zero,
               ),
             ),
-            ...extraMenu,
+            if (picked.isNotEmpty) ...extraMenu,
           ],
         ),
       ],

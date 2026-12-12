@@ -1403,8 +1403,8 @@ class _VolumeSliderState extends ConsumerState<_VolumeSlider> {
     super.initState();
     final handler = ref.read(audioHandlerNotifierProvider);
     if (handler != null) {
-      _volume = handler.player.volume;
-      _sub = handler.player.volumeStream.listen((v) {
+      _volume = handler.userVolume;
+      _sub = handler.userVolumeStream.listen((v) {
         if (mounted && v != _volume) setState(() => _volume = v);
       });
     }
@@ -1453,7 +1453,7 @@ class _VolumeSliderState extends ConsumerState<_VolumeSlider> {
               value: _volume,
               onChanged: (v) {
                 setState(() => _volume = v);
-                handler?.player.setVolume(v);
+                handler?.setVolume(v);
               },
             ),
           ),

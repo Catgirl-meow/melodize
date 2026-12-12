@@ -132,4 +132,37 @@ void main() {
     await handler.pause();
     expect(problems, isEmpty);
   });
+
+  // The volume slider during a DJ fade: the fade used to ramp from the old
+  // volume and bring the next song back to it (Linux, v1.18.0).
+  testWidgets('a volume change during a smart shuffle fade is kept',
+      (_) async {
+    await handler.setVolume(1.0);
+    await start(ShuffleMode.smartShuffle);
+    final from = handler.currentSong!;
+    final duration =
+        handler.player.duration ?? Duration(seconds: from.duration ?? 30);
+    final buffered = DateTime.now().add(const Duration(seconds: 15));
+    while (handler.player.bufferedPosition < duration - const Duration(seconds: 6) &&
+        DateTime.now().isBefore(buffered)) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    await handler.seek(duration - const Duration(seconds: 6));
+    // The fade-out has started once the player volume drops.
+    await handler.player.volumeStream
+        .firstWhere((v) => v < 0.9)
+        .timeout(const Duration(seconds: 10));
+    await handler.setVolume(0.25);
+    expect(handler.userVolume, 0.25);
+    await handler.player.currentIndexStream
+        .firstWhere((_) => handler.currentSong?.id != from.id)
+        .timeout(const Duration(seconds: 20));
+    // Fade-in (1.2 s) and any queued writes.
+    await Future<void>.delayed(const Duration(seconds: 4));
+    final volume = handler.player.volume;
+    await handler.pause();
+    await handler.setVolume(1.0);
+    expect(volume, closeTo(0.25, 0.01),
+        reason: 'the next song plays at the volume set during the fade');
+  });
 }

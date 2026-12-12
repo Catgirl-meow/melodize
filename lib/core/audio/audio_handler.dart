@@ -113,6 +113,17 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   /// when a transition ends.
   double _userVolume = 1.0;
 
+  /// The user's volume, as distinct from the player volume a fade is
+  /// writing. The volume slider shows this one.
+  final _userVolumeCtrl = StreamController<double>.broadcast();
+  double get userVolume => _userVolume;
+  Stream<double> get userVolumeStream => _userVolumeCtrl.stream;
+
+  void _setUserVolumeValue(double volume) {
+    _userVolume = volume.clamp(0.0, 1.0).toDouble();
+    if (!_userVolumeCtrl.isClosed) _userVolumeCtrl.add(_userVolume);
+  }
+
   /// The volume the M key mutes from, so the next press restores it.
   double _volumeBeforeMute = 1.0;
 
@@ -1163,6 +1174,9 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         Future.microtask(() => _seekingVirtual = false);
         return;
       }
+      // The last song of the shuffled queue. As in normal order, Next only
+      // wraps when Repeat all is on.
+      if (player.loopMode != LoopMode.all) return;
       // Wrap around to the beginning of the virtual order so the queue
       // stays in shuffle/smart-shuffle mode instead of reverting to the
       // original playlist order.
@@ -1192,12 +1206,16 @@ class MelodizeAudioHandler extends BaseAudioHandler {
       return;
     }
     if (_shuffleOrder.isNotEmpty) {
-      // Navigate back in the virtual order.  At position 0, wrap to the
-      // last song (matches wrap-around behavior of most music players).
+      // Navigate back in the virtual order. At position 0, wrap to the
+      // last song only with Repeat all, as in normal order; otherwise
+      // restart the first song.
       if (_shufflePos > 0) {
         _shufflePos--;
-      } else {
+      } else if (player.loopMode == LoopMode.all) {
         _shufflePos = _shuffleOrder.length - 1;
+      } else {
+        await player.seek(Duration.zero);
+        return;
       }
       final targetIndex = _shuffleOrder[_shufflePos];
       _seekingVirtual = true;
@@ -2247,8 +2265,8 @@ class MelodizeAudioHandler extends BaseAudioHandler {
 
     // Keep _userVolume in sync with external controllers (system UI, MPRIS).
     player.volumeStream.listen((vol) {
-      if (!_isTransitionFading) {
-        _userVolume = vol.clamp(0.0, 1.0).toDouble();
+      if (!_isTransitionFading && !_crossfadeActive) {
+        _setUserVolumeValue(vol);
       }
     });
 
@@ -2393,7 +2411,6 @@ class MelodizeAudioHandler extends BaseAudioHandler {
       final remainingMs = (duration - player.position).inMilliseconds - 750;
       if (remainingMs < totalMs) totalMs = max(100, remainingMs);
     }
-    final startVol = _userVolume;
     final startTime = DateTime.now();
 
     _isTransitionFading = true;
@@ -2409,7 +2426,9 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         }
         final elapsed = DateTime.now().difference(startTime).inMilliseconds;
         final t = (elapsed / totalMs).clamp(0.0, 1.0);
-        final vol = (startVol * (1.0 - t)).clamp(0.0, 1.0).toDouble();
+        // Scale from the live user volume, so a volume change during the
+        // fade is kept instead of being undone by the ramp.
+        final vol = (_userVolume * (1.0 - t)).clamp(0.0, 1.0).toDouble();
         final write = _writeCrossfadeVolume(vol, generation: fadeGeneration);
         if (t >= 1.0) {
           timer.cancel();
@@ -2541,8 +2560,9 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     }
 
     const totalMs = 1200; // Slightly snappier fade-in than fade-out
-    final startVol = player.volume; // Usually 0.0
-    final targetVol = _userVolume;
+    // Usually 0.0. Never above the user's volume, which may have been
+    // lowered while the fade-out ran.
+    final startVol = min(player.volume, _userVolume);
     final startTime = DateTime.now();
 
     _isTransitionFading = true;
@@ -2558,6 +2578,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         }
         final elapsed = DateTime.now().difference(startTime).inMilliseconds;
         final t = (elapsed / totalMs).clamp(0.0, 1.0);
+        final targetVol = _userVolume;
         final vol =
             (startVol + (targetVol - startVol) * t).clamp(0.0, 1.0).toDouble();
         unawaited(_writeCrossfadeVolume(vol, generation: fadeGeneration));
@@ -2705,9 +2726,21 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     }
   }
 
-  Future<void> _setExternalVolume(double volume) async {
-    _userVolume = volume.clamp(0.0, 1.0).toDouble();
-    await _cancelCrossfade();
+  Future<void> _setExternalVolume(double volume) => setVolume(volume);
+
+  /// Sets the user's volume: the slider, the volume keys, M and MPRIS all
+  /// come through here. During a crossfade the player volume belongs to the
+  /// fade, which scales by this value on its next step; writing the player
+  /// directly would be overwritten by the ramp and restored to the old
+  /// volume at its end.
+  Future<void> setVolume(double volume) async {
+    _setUserVolumeValue(volume);
+    if (_renderedTransitionActive) {
+      final v = _userVolume;
+      unawaited(_queueTransitionDeck(() => _transitionPlayer.setVolume(v)));
+    }
+    if (_isTransitionFading || _crossfadeActive) return;
+    await _writeCrossfadeVolume(_userVolume);
   }
 
   // Desktop media key / keyboard shortcut handling via HardwareKeyboard.
@@ -2739,9 +2772,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   }
 
   void _adjustVolume(double delta) {
-    final vol = (player.volume + delta).clamp(0.0, 1.0).toDouble();
-    _userVolume = vol;
-    player.setVolume(vol);
+    unawaited(setVolume(_userVolume + delta));
   }
 
   /// Mutes, or restores the volume from before the mute. When the volume
@@ -2750,11 +2781,10 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   void toggleMute() {
     if (_userVolume > 0) {
       _volumeBeforeMute = _userVolume;
-      _userVolume = 0.0;
+      unawaited(setVolume(0.0));
     } else {
-      _userVolume = _volumeBeforeMute > 0 ? _volumeBeforeMute : 1.0;
+      unawaited(setVolume(_volumeBeforeMute > 0 ? _volumeBeforeMute : 1.0));
     }
-    player.setVolume(_userVolume);
   }
 
   bool _handleMediaKey(KeyEvent event) {
@@ -2846,6 +2876,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     _shuffleModeCtrl.close();
     _snapshotTrailingTimer?.cancel();
     _queueSnapshotCtrl.close();
+    _userVolumeCtrl.close();
     _shuffleOrder = [];
     _shufflePos = 0;
     _physicalToVirtual = {};
