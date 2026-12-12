@@ -69,15 +69,23 @@ class _PhoneLibraryState extends ConsumerState<_PhoneLibrary>
   @override
   void initState() {
     super.initState();
-    _selection.addListener(_changed);
+    _selection.addListener(_selectionChanged);
     _searchController.addListener(_changed);
   }
 
   void _changed() => setState(() {});
 
+  // Picking songs happens in the list: drop the search field's focus, or
+  // closing a selection menu hands focus back to it and (Android) reopens
+  // the keyboard over the list.
+  void _selectionChanged() {
+    if (_selection.active) FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {});
+  }
+
   @override
   void dispose() {
-    _selection.removeListener(_changed);
+    _selection.removeListener(_selectionChanged);
     _selection.dispose();
     _searchController.dispose();
     super.dispose();
@@ -129,7 +137,9 @@ class _PhoneLibraryState extends ConsumerState<_PhoneLibrary>
     final allSongs = ref.watch(allSongsProvider).valueOrNull ?? const [];
 
     final PreferredSizeWidget appBar = selecting
-        ? SongSelectionAppBar(selection: _selection, songs: allSongs)
+        ? SongSelectionAppBar(
+                selection: _selection,
+                songs: librarySongsMatching(_query, allSongs))
             as PreferredSizeWidget
         : AppBar(
             title: Text('Library', style: AppTheme.pageTitleStyle(context)),
@@ -297,15 +307,23 @@ class _WideLibraryState extends ConsumerState<_WideLibrary>
   @override
   void initState() {
     super.initState();
-    _selection.addListener(_changed);
+    _selection.addListener(_selectionChanged);
     _searchController.addListener(_changed);
   }
 
   void _changed() => setState(() {});
 
+  // Picking songs happens in the list: drop the search field's focus, or
+  // closing a selection menu hands focus back to it and (Android) reopens
+  // the keyboard over the list.
+  void _selectionChanged() {
+    if (_selection.active) FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {});
+  }
+
   @override
   void dispose() {
-    _selection.removeListener(_changed);
+    _selection.removeListener(_selectionChanged);
     _selection.dispose();
     _searchController.dispose();
     super.dispose();
@@ -356,7 +374,9 @@ class _WideLibraryState extends ConsumerState<_WideLibrary>
         return Scaffold(
           key: ValueKey(view),
           appBar: _selection.active
-              ? SongSelectionAppBar(selection: _selection, songs: allSongs)
+              ? SongSelectionAppBar(
+                      selection: _selection,
+                      songs: librarySongsMatching(query, allSongs))
                   as PreferredSizeWidget
               : AppBar(
                   automaticallyImplyLeading: false,
