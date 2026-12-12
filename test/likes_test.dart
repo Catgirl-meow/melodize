@@ -1,3 +1,4 @@
+import 'dart:convert';
 // Likes: Subsonic star sync, the optimistic heart, and Deezer likes that wait
 // for the companion to add the track before they are starred.
 import 'dart:async';
@@ -292,7 +293,11 @@ void main() {
     await db.addToHistory(PlayHistoryCompanion.insert(
         songId: '1', songTitle: 'T', artist: 'A'));
     await db.into(db.serverConfig).insert(ServerConfigCompanion.insert(
-        serverUrl: 'http://s', username: 'u', password: 'secret'));
+        serverUrl: 'http://s.example', username: 'u',
+        password: 'pw-9f3c1d7e-not-in-export'));
+    // The SQLite in the Linux release bundle has secure_delete off; some
+    // system builds turn it on, which would hide a leak in free pages.
+    await db.customStatement('PRAGMA secure_delete = OFF');
     final dir = Directory.systemTemp.createTempSync('melodize-export');
     addTearDown(() => dir.deleteSync(recursive: true));
     final path = '${dir.path}/export.db';
@@ -303,6 +308,10 @@ void main() {
     expect(await copy.getRecentHistory(), hasLength(1));
     expect(await copy.select(copy.serverConfig).get(), isEmpty);
     expect(await db.select(db.serverConfig).get(), hasLength(1));
+    // Not even in free pages: the raw file never holds the password.
+    final raw = latin1.decode(File(path).readAsBytesSync());
+    expect(raw.contains('pw-9f3c1d7e-not-in-export'), isFalse);
+    expect(raw.contains('s.example'), isFalse);
   });
 
   test('schema v6 migration adds the like columns and pending likes table',

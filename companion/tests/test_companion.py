@@ -86,6 +86,25 @@ class UrlValidationTest(unittest.TestCase):
         self.assertFalse(companion.is_valid_arl(VALID_ARL + '"\nurl = "http://evil'))
 
 
+class DownloadDestinationTest(unittest.TestCase):
+    def test_private_and_loopback_hosts_are_refused(self):
+        for url in ("http://127.0.0.1/x", "http://localhost:8765/health",
+                    "http://192.168.1.10/a.flac", "http://[::1]/x",
+                    "http://169.254.169.254/latest/meta-data/", "http://10.0.0.1/"):
+            self.assertIsNotNone(companion.check_download_destination(url, {}), url)
+
+    def test_public_address_is_allowed(self):
+        self.assertIsNone(companion.check_download_destination("http://1.1.1.1/x", {}))
+
+    def test_opt_in_allows_private_hosts(self):
+        self.assertIsNone(companion.check_download_destination(
+            "http://127.0.0.1/x", {"allow_private_download_urls": True}))
+
+    def test_unresolvable_host_is_refused(self):
+        self.assertIsNotNone(companion.check_download_destination(
+            "http://does-not-exist.invalid/x", {}))
+
+
 class JobRegistryTest(unittest.TestCase):
     def test_old_jobs_are_pruned(self):
         companion._register_job("old", {"status": "done"})
@@ -288,6 +307,43 @@ class ServerTest(unittest.TestCase):
         code, _, _ = self.req("POST", "/api/songs/download",
                               {"url": "https://www.deezer.com/track/1", "deezer_arl": "x; y"})
         self.assertEqual(code, 400)
+
+    def test_download_to_a_private_host_is_refused(self):
+        code, _, body = self.req("POST", "/api/songs/download",
+                                 {"url": f"http://127.0.0.1:{self.port}/health"})
+        self.assertEqual(code, 400)
+        self.assertIn("non-public", json.loads(body)["error"])
+
+    def test_download_queue_is_bounded(self):
+        saved = companion.MAX_PENDING_DOWNLOADS
+        companion.MAX_PENDING_DOWNLOADS = 0
+        try:
+            code, _, _ = self.req("POST", "/api/songs/download",
+                                  {"url": "https://1.1.1.1/a"})
+            self.assertEqual(code, 429)
+        finally:
+            companion.MAX_PENDING_DOWNLOADS = saved
+
+    def test_connections_over_the_limit_are_closed(self):
+        cfg = dict(self.srv.cfg, max_connections=1)
+        srv = companion._Server(("127.0.0.1", 0), companion._Handler, cfg)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+        try:
+            hold = socket.create_connection(("127.0.0.1", port), timeout=5)
+            hold.sendall(b"GET /health HTTP/1.1\r\n")  # never finished
+            time.sleep(0.2)
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+                self.assertEqual(s.recv(4096), b"")
+            hold.close()
+            time.sleep(0.2)
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                self.assertIn(b" 200 ", s.recv(4096).split(b"\r\n")[0])
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_bad_bodies(self):
         self.assertEqual(self.req("POST", "/api/songs/download", raw=b"[1,2]")[0], 400)

@@ -32,10 +32,17 @@ apt install ffmpeg
 
 # 4. An API key; you paste it into the app later
 python3 -c "import secrets; print(secrets.token_hex(32))"
-mkdir -p /etc/melodize-companion /var/lib/melodize-companion
+
+# 5. A config folder only root and the service can read. The key in it can
+#    delete songs, so other local accounts must not see it. Use the account
+#    Navidrome runs as (here `navidrome`): it already owns the music folder
+#    and the database the companion works on.
+install -d -m 0750 -o root -g navidrome /etc/melodize-companion
+install -m 0640 -o root -g navidrome /dev/null /etc/melodize-companion/config.json
 ```
 
-Create `/etc/melodize-companion/config.json`:
+Write `/etc/melodize-companion/config.json` (the file `install` just created, so it keeps its
+permissions):
 
 ```json
 {
@@ -59,6 +66,13 @@ Create `/etc/melodize-companion/config.json`:
 | `analysis_cache_path` | `/var/lib/melodize-companion/analysis_cache.db` | Analysis results (SQLite). |
 | `mix_cache_dir` | `/var/lib/melodize-companion/mix_cache` | Rendered transitions. |
 | `ytdlp_path` / `deemix_path` | from `$PATH` | Tool locations. |
+| `allow_private_download_urls` | `false` | Download URLs whose host is a loopback, LAN or other non-public address are refused, so the key can't make the server fetch from services only it can reach. Set `true` to download from your LAN. |
+| `max_connections` | `64` | Open client connections at once; more are closed. |
+
+Download jobs are limited to 3 running and 50 queued; more get HTTP 429. yt-dlp follows
+redirects on its own, so the address check above is not a full egress boundary: when the
+server can reach sensitive internal services, also limit the service's outgoing traffic with a
+firewall rule for its user.
 
 Create `/etc/systemd/system/melodize-companion.service`, with `ReadWritePaths` matching your
 `music_dir`:
@@ -72,6 +86,11 @@ Wants=navidrome.service
 [Service]
 ExecStart=/usr/bin/python3 /usr/local/bin/melodize-companion
 Restart=on-failure
+# Not root: the account Navidrome runs as owns the music and its database.
+User=navidrome
+Group=navidrome
+StateDirectory=melodize-companion
+StateDirectoryMode=0700
 ProtectSystem=strict
 ReadWritePaths=/opt/navidrome/music /var/lib/melodize-companion
 ReadOnlyPaths=/var/lib/navidrome
@@ -92,6 +111,21 @@ curl http://localhost:8765/health        # {"status": "ok", "version": "1.3.0"}
 To update, download the script again and `systemctl restart melodize-companion`. The analysis
 cache survives updates.
 
+**Installed with an older version of this guide (as root, with a world-readable config)?** Tighten the config and
+move the service off root:
+
+```sh
+chgrp navidrome /etc/melodize-companion /etc/melodize-companion/config.json
+chmod 0750 /etc/melodize-companion
+chmod 0640 /etc/melodize-companion/config.json
+chown -R navidrome:navidrome /var/lib/melodize-companion
+# add the User=, Group=, StateDirectory= and StateDirectoryMode= lines above, then
+systemctl daemon-reload && systemctl restart melodize-companion
+```
+
+Files the root service downloaded may be owned by root; deleting them from the app still works
+as long as their folder belongs to `navidrome`.
+
 ## Expose it
 
 The app needs one URL for the companion. Put it behind your reverse proxy for HTTPS; plain HTTP
@@ -106,7 +140,7 @@ location /companion/ {
     proxy_pass http://127.0.0.1:8765/;
     proxy_http_version 1.1;
     proxy_read_timeout 600s;
-    client_max_body_size 0;
+    client_max_body_size 2m;   # the companion refuses bodies over 1 MiB
 }
 ```
 
@@ -120,7 +154,7 @@ itself, with no `/companion`.
 
 ```nginx
 location = /health    { proxy_pass http://COMPANION_HOST:8765; }
-location /api/songs   { proxy_pass http://COMPANION_HOST:8765; client_max_body_size 0; }
+location /api/songs   { proxy_pass http://COMPANION_HOST:8765; client_max_body_size 2m; }
 location /api/audio   { proxy_pass http://COMPANION_HOST:8765; proxy_read_timeout 600s; }
 location /            { proxy_pass http://NAVIDROME_HOST:4533; }
 ```

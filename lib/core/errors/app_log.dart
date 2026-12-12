@@ -27,8 +27,9 @@ class LogEntry {
 /// read after the app was closed. The file is rotated to `melodize.log.1`
 /// when it passes [maxFileBytes] at startup.
 ///
-/// Secrets never reach it: Deezer ARLs and `arl=` cookies, Subsonic
-/// `t=`/`s=`/`p=` query parameters and bearer tokens are redacted.
+/// Secrets never reach it, nor the console it also prints to: Deezer ARLs
+/// and `arl=` cookies, Subsonic `t=`/`s=`/`p=` query parameters, bearer
+/// tokens and `X-API-Key`/`api_key`/`password`-style fields are redacted.
 class AppLog {
   AppLog._();
 
@@ -59,8 +60,9 @@ class AppLog {
 
     final originalPrint = debugPrint;
     debugPrint = (String? message, {int? wrapWidth}) {
-      if (message != null) add(message);
-      originalPrint(message, wrapWidth: wrapWidth);
+      final safe = message == null ? null : redact(message);
+      if (safe != null) _add(safe);
+      originalPrint(safe, wrapWidth: wrapWidth);
     };
 
     final originalFlutterError = FlutterError.onError;
@@ -96,8 +98,10 @@ class AppLog {
   }
 
   /// Add one entry. Secrets in [message] are redacted.
-  static void add(String message) {
-    final entry = LogEntry(DateTime.now(), redact(message));
+  static void add(String message) => _add(redact(message));
+
+  static void _add(String redacted) {
+    final entry = LogEntry(DateTime.now(), redacted);
     _entries.add(entry);
     if (_entries.length > maxEntries) {
       _entries.removeRange(0, _entries.length - maxEntries);
@@ -120,13 +124,19 @@ class AppLog {
   static final _bareArl = RegExp(r'\b[0-9a-f]{192}\b', caseSensitive: false);
   static final _subsonicAuth = RegExp(r'([?&](?:t|s|p)=)[^&\s"]+');
   static final _bearer = RegExp(r'(Bearer\s+)\S+', caseSensitive: false);
+  // `X-API-Key: k`, `{X-API-Key: k}`, `"api_key": "k"`, `password=k`, ...
+  static final _secretField = RegExp(
+      r'''((?:x-api-key|api[_-]?key|deezer_arl|password|passwd|secret|token)'''
+      r'''["']?\s*[:=]\s*["']?)[^\s,;&"'}\]]+''',
+      caseSensitive: false);
 
   @visibleForTesting
   static String redact(String text) => text
       .replaceAll(_arlCookie, 'arl=<redacted>')
       .replaceAll(_bareArl, '<redacted-arl>')
       .replaceAllMapped(_subsonicAuth, (m) => '${m[1]}<redacted>')
-      .replaceAllMapped(_bearer, (m) => '${m[1]}<redacted>');
+      .replaceAllMapped(_bearer, (m) => '${m[1]}<redacted>')
+      .replaceAllMapped(_secretField, (m) => '${m[1]}<redacted>');
 
   @visibleForTesting
   static Future<void> resetForTest() async {

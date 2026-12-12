@@ -14,6 +14,8 @@ class CompanionAudioApi {
       connectTimeout: const Duration(seconds: 10),
       receiveTimeout: const Duration(seconds: 60), // longer for analysis
       headers: {'X-API-Key': apiKey},
+      // A redirect would carry the X-API-Key header to wherever it points.
+      followRedirects: false,
     ));
     allowSelfSignedOnPrivateHosts(_dio);
   }
@@ -35,9 +37,6 @@ class CompanionAudioApi {
     }
     return '$_resolvedBaseUrl${path.startsWith('/') ? path : '/$path'}';
   }
-
-  /// Headers required when just_audio fetches a rendered transition directly.
-  Map<String, String> get requestHeaders => {'X-API-Key': apiKey};
 
   // Batch analysis
 
