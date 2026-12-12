@@ -68,6 +68,12 @@ void main() {
               h.currentSong != null,
           reason: 'Shuffle all to load the library');
       await pumpFor(tester, const Duration(milliseconds: 600));
+      // Nothing may sit before the start song: songs there count as heard
+      // and are left out of the shuffle (they never played).
+      expect(h.queueSnapshot.currentIndex, 0,
+          reason: 'Shuffle all starts the queue at its start song');
+      expect(h.queueSnapshot.songs.first.id, h.currentSong!.id,
+          reason: 'Shuffle all queue begins with the start song');
       starts.add(h.currentSong!.id);
       orders.add(h.queueSnapshot.songs.take(8).map((s) => s.id).join(','));
     }

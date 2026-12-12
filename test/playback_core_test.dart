@@ -20,6 +20,39 @@ Song song(
     );
 
 void main() {
+  group('startFirst', () {
+    test('moves the start song to the front and keeps the rest in order', () {
+      final songs = [for (var i = 0; i < 5; i++) song('s$i')];
+      expect(startFirst(songs, 3).map((s) => s.id),
+          ['s3', 's0', 's1', 's2', 's4']);
+      expect(startFirst(songs, 0).map((s) => s.id),
+          ['s0', 's1', 's2', 's3', 's4']);
+      expect(startFirst(songs, 4).map((s) => s.id),
+          ['s4', 's0', 's1', 's2', 's3']);
+      expect(startFirst(const [], 2), isEmpty);
+    });
+
+    test('a shuffle from a random start leaves no song out of the shuffle',
+        () {
+      // Loading the list as-is at index 30 kept songs 0-29 "heard" in front
+      // of the start song: they were never played.
+      final songs = [for (var i = 0; i < 40; i++) song('s$i')];
+      final planned = PlaybackPlanner().plan(
+        songs: startFirst(songs, 30),
+        currentIndex: 0,
+        mode: PlaybackMode.shuffle,
+        seed: 7,
+      );
+      expect(planned.first.id, 's30');
+      expect(planned.map((s) => s.id).toSet(),
+          songs.map((s) => s.id).toSet());
+      // The songs that came before the start are shuffled in with the rest,
+      // not left in library order right after it.
+      expect(planned.skip(1).take(8).map((s) => s.id),
+          isNot([for (var i = 0; i < 8; i++) 's$i']));
+    });
+  });
+
   group('PlaybackPlanner', () {
     test('smart shuffle anchors current song and only reorders upcoming songs',
         () {
