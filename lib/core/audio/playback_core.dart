@@ -177,6 +177,15 @@ class PlaybackQueue {
       );
 }
 
+/// [songs] with the song at [start] moved to the front and the rest in their
+/// order. A queue loaded from it at index 0 has nothing "heard" before the
+/// start song, so [PlaybackPlanner] shuffles every other song.
+List<Song> startFirst(List<Song> songs, int start) {
+  if (songs.isEmpty) return const [];
+  final i = start.clamp(0, songs.length - 1).toInt();
+  return [songs[i], ...songs.sublist(0, i), ...songs.sublist(i + 1)];
+}
+
 class PlaybackPlanner {
   List<Song> plan({
     required List<Song> songs,

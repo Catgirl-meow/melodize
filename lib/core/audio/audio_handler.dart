@@ -866,12 +866,14 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   }
 
   /// The Shuffle buttons: plays [songs] shuffled, starting with a random
-  /// song. loadQueue keeps the start song first, so starting at index 0
-  /// always opened with the list's first song.
+  /// song. The planner keeps everything up to the current song as already
+  /// heard, so the start song is moved to the front ([startFirst]): loading
+  /// the list as-is at a random index left every song before it out of the
+  /// shuffle, never played.
   Future<void> shuffleAndPlay(List<Song> songs) async {
     if (songs.isEmpty) return;
     await applyShuffleMode(ShuffleMode.shuffle);
-    await loadQueue(songs, startIndex: Random().nextInt(songs.length));
+    await loadQueue(startFirst(songs, Random().nextInt(songs.length)));
   }
 
   Future<void> playNext(Song song) async {
