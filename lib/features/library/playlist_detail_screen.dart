@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/errors/app_errors.dart';
 import '../../core/models/playlist.dart';
 import '../../core/models/song.dart';
-import '../../core/audio/shuffle_mode.dart';
 import '../../core/providers.dart';
 import '../../shared/utils/formatting.dart';
 import '../../shared/utils/snack.dart';
@@ -17,6 +16,7 @@ import '../../shared/widgets/song_tile.dart';
 import '../playlists/playlist_dialogs.dart';
 import '../playlists/playlist_edit_screen.dart';
 import '../playlists/song_picker_screen.dart';
+import '../player/page_mini_player.dart';
 
 /// "32 songs · 2 h 4 min · updated today", plus who owns a locked playlist.
 String playlistSubtitle(Playlist p, List<Song>? songs, String? user) {
@@ -171,8 +171,11 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
       if (list == null || list.isEmpty) return;
       final h = ref.read(audioHandlerNotifierProvider);
       if (h == null) return;
-      if (shuffle) await h.applyShuffleMode(ShuffleMode.shuffle);
-      await h.loadQueue(list);
+      if (shuffle) {
+        await h.shuffleAndPlay(list);
+      } else {
+        await h.loadQueue(list);
+      }
     }
 
     final header = DetailHeader(
@@ -221,6 +224,7 @@ class _PlaylistDetailScreenState extends ConsumerState<PlaylistDetailScreen> {
         if (!didPop) _selection.clear();
       },
       child: Scaffold(
+        bottomNavigationBar: const PageMiniPlayer(),
         body: Stack(
           children: [
             CustomScrollView(

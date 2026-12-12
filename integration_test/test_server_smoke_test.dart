@@ -64,5 +64,17 @@ void main() {
     await tapVisible(tester, find.text('Continue'));
     await pumpUntil(tester, find.byType(SetupScreen));
     expect(find.byType(MainShell), findsNothing);
+
+    // The old queue is gone, not only stopped: its songs belong to the old
+    // server and its downloads were just deleted.
+    expect(h.currentSong, isNull, reason: 'switching servers clears the song');
+    expect(h.queueSnapshot.songs, isEmpty,
+        reason: 'switching servers clears the queue');
+    expect(h.player.sequence ?? const [], isEmpty);
+
+    // Connecting again shows no mini player left over from the old queue.
+    await fillSetup(tester, ndUrl, ndUser, ndPass);
+    await pumpUntil(tester, find.byType(MainShell));
+    expect(find.byIcon(Icons.skip_next_rounded), findsNothing);
   });
 }

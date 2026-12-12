@@ -20,6 +20,7 @@ import 'artist_detail_screen.dart';
 import 'library_views.dart';
 import 'playlist_detail_screen.dart';
 import 'song_collection_screen.dart';
+import '../shell/shell_tab.dart';
 import '../../shared/theme/motion.dart';
 
 /// Window width from which Library shows its sidebar layout.
@@ -28,15 +29,32 @@ const kLibraryWideBreakpoint = 900.0;
 /// Library: one screen for everything the user owns. Phones get filter
 /// chips (All, Playlists, Albums, Artists, Songs); wide windows get a
 /// sidebar with the playlists always visible. See docs/design.md.
-class LibraryScreen extends StatelessWidget {
+class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key});
+
+  @override
+  State<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+class _LibraryScreenState extends State<LibraryScreen> {
+  // The wide layout's open pane, kept here because resizing across the
+  // breakpoint swaps the layout widgets: a collection or playlist open in
+  // the wide pane is then pushed as a page on the phone layout instead of
+  // being dropped.
+  final _openPane = ValueNotifier<_Pane?>(null);
+
+  @override
+  void dispose() {
+    _openPane.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, c) => c.maxWidth >= kLibraryWideBreakpoint
-          ? const _WideLibrary()
-          : const _PhoneLibrary(),
+          ? _WideLibrary(openPane: _openPane)
+          : _PhoneLibrary(openPane: _openPane),
     );
   }
 }
@@ -49,7 +67,8 @@ void _push(BuildContext context, Widget page) =>
 // Phone
 
 class _PhoneLibrary extends ConsumerStatefulWidget {
-  const _PhoneLibrary();
+  final ValueNotifier<_Pane?> openPane;
+  const _PhoneLibrary({required this.openPane});
 
   @override
   ConsumerState<_PhoneLibrary> createState() => _PhoneLibraryState();
@@ -69,15 +88,46 @@ class _PhoneLibraryState extends ConsumerState<_PhoneLibrary>
   @override
   void initState() {
     super.initState();
-    _selection.addListener(_changed);
+    _selection.addListener(_selectionChanged);
     _searchController.addListener(_changed);
+    // The window just narrowed past the breakpoint with a collection or
+    // playlist open in the wide pane: open it as a page, as phones do.
+    final open = widget.openPane.value;
+    if (open != null && open is! _ViewPane) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.openPane.value = null;
+        final tab = ShellTabScope.selectedOf(context);
+        if (tab != null && tab != ShellTabScope.library) return;
+        switch (open) {
+          case _LikedPane():
+            openLiked();
+          case _DownloadedPane():
+            openDownloaded();
+          case _RecentPane():
+            openRecentlyAdded();
+          case _PlaylistPane(:final playlist):
+            openPlaylist(playlist);
+          case _ViewPane():
+            break;
+        }
+      });
+    }
   }
 
   void _changed() => setState(() {});
 
+  // Picking songs happens in the list: drop the search field's focus, or
+  // closing a selection menu hands focus back to it and (Android) reopens
+  // the keyboard over the list.
+  void _selectionChanged() {
+    if (_selection.active) FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {});
+  }
+
   @override
   void dispose() {
-    _selection.removeListener(_changed);
+    _selection.removeListener(_selectionChanged);
     _selection.dispose();
     _searchController.dispose();
     super.dispose();
@@ -129,7 +179,9 @@ class _PhoneLibraryState extends ConsumerState<_PhoneLibrary>
     final allSongs = ref.watch(allSongsProvider).valueOrNull ?? const [];
 
     final PreferredSizeWidget appBar = selecting
-        ? SongSelectionAppBar(selection: _selection, songs: allSongs)
+        ? SongSelectionAppBar(
+                selection: _selection,
+                songs: librarySongsMatching(_query, allSongs))
             as PreferredSizeWidget
         : AppBar(
             title: Text('Library', style: AppTheme.pageTitleStyle(context)),
@@ -281,7 +333,8 @@ class _PlaylistPane extends _Pane {
 }
 
 class _WideLibrary extends ConsumerStatefulWidget {
-  const _WideLibrary();
+  final ValueNotifier<_Pane?> openPane;
+  const _WideLibrary({required this.openPane});
 
   @override
   ConsumerState<_WideLibrary> createState() => _WideLibraryState();
@@ -291,21 +344,30 @@ class _WideLibraryState extends ConsumerState<_WideLibrary>
     implements LibraryNavigator {
   final _selection = SongSelection();
   final _searchController = TextEditingController();
-  late _Pane _pane = _ViewPane(
-      libraryViewFromName(ref.read(preferencesNotifierProvider).libraryView));
+  late _Pane _pane = widget.openPane.value ??
+      _ViewPane(libraryViewFromName(
+          ref.read(preferencesNotifierProvider).libraryView));
 
   @override
   void initState() {
     super.initState();
-    _selection.addListener(_changed);
+    _selection.addListener(_selectionChanged);
     _searchController.addListener(_changed);
   }
 
   void _changed() => setState(() {});
 
+  // Picking songs happens in the list: drop the search field's focus, or
+  // closing a selection menu hands focus back to it and (Android) reopens
+  // the keyboard over the list.
+  void _selectionChanged() {
+    if (_selection.active) FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {});
+  }
+
   @override
   void dispose() {
-    _selection.removeListener(_changed);
+    _selection.removeListener(_selectionChanged);
     _selection.dispose();
     _searchController.dispose();
     super.dispose();
@@ -313,6 +375,7 @@ class _WideLibraryState extends ConsumerState<_WideLibrary>
 
   void _show(_Pane pane) {
     _selection.clear();
+    widget.openPane.value = pane;
     setState(() => _pane = pane);
   }
 
@@ -356,16 +419,20 @@ class _WideLibraryState extends ConsumerState<_WideLibrary>
         return Scaffold(
           key: ValueKey(view),
           appBar: _selection.active
-              ? SongSelectionAppBar(selection: _selection, songs: allSongs)
+              ? SongSelectionAppBar(
+                      selection: _selection,
+                      songs: librarySongsMatching(query, allSongs))
                   as PreferredSizeWidget
               : AppBar(
                   automaticallyImplyLeading: false,
                   toolbarHeight: AppTheme.pageTitleBarHeight,
                   titleSpacing: 24,
                   scrolledUnderElevation: 0,
+                  // The sidebar already says Library; the pane names what
+                  // it shows, as the sidebar entry does.
                   title: Text(
                       view == LibraryView.all
-                          ? 'Library'
+                          ? 'Overview'
                           : libraryViewLabel(view),
                       style: AppTheme.pageTitleStyle(context)),
                 ),
@@ -540,10 +607,11 @@ class _Sidebar extends ConsumerWidget {
               leading: const Icon(Icons.search_rounded),
               elevation: const WidgetStatePropertyAll(0),
               constraints: const BoxConstraints(minHeight: 44),
-              onTap: () {
-                // Searching a collection page isn't supported; jump to the
-                // overview, which searches everything.
-                if (pane is! _ViewPane) {
+              // Collection pages have no search of their own: the first
+              // typed character moves to the overview, which searches
+              // everything. Only focusing the field leaves the pane alone.
+              onChanged: (text) {
+                if (text.isNotEmpty && pane is! _ViewPane) {
                   onPane(const _ViewPane(LibraryView.all));
                 }
               },

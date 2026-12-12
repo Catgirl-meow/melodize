@@ -12,6 +12,7 @@ import '../settings/settings_screen.dart';
 import '../player/mini_player.dart';
 import '../player/now_playing_screen.dart';
 import '../../shared/theme/motion.dart';
+import 'shell_tab.dart';
 
 // Android-first Material 3 navigation geometry, shared by Android and Linux.
 // Shared Android-first navigation geometry on every platform.
@@ -41,6 +42,10 @@ class _MainShellState extends ConsumerState<MainShell>
   // switch drop. Only the dock / NavigationBar and the IndexedStack listen.
   final _tab = ValueNotifier<int>(0);
   late final AnimationController _playerAnim;
+  // Whether Now Playing is (even partly) on screen. It is an overlay, not a
+  // route, so system Back must be told to close it instead of leaving the
+  // app. A notifier keeps the PopScope from rebuilding on every frame.
+  final _playerOpen = ValueNotifier<bool>(false);
   // The shell's own messenger. MainShell's context sits *above* it, so
   // ScaffoldMessenger.of(context) would find the app's root messenger, which
   // has no Scaffold while the shell is showing, and every snack was dropped.
@@ -66,7 +71,7 @@ class _MainShellState extends ConsumerState<MainShell>
     _playerAnim = AnimationController(
       vsync: this,
       duration: Motion.enter.duration,
-    );
+    )..addListener(() => _playerOpen.value = _playerAnim.value > 0.01);
     HardwareKeyboard.instance.addHandler(_handleNavKey);
   }
 
@@ -74,6 +79,7 @@ class _MainShellState extends ConsumerState<MainShell>
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleNavKey);
     _playerAnim.dispose();
+    _playerOpen.dispose();
     _tab.dispose();
     super.dispose();
   }
@@ -381,16 +387,19 @@ class _MainShellState extends ConsumerState<MainShell>
             ),
             child: SnackInset(
               bottom: snackBottom,
-              child: ValueListenableBuilder<int>(
-                valueListenable: _tab,
-                builder: (_, selectedIndex, child) => IndexedStack(
-                  index: selectedIndex,
-                  children: const [
-                    RepaintBoundary(child: HomeScreen()),
-                    RepaintBoundary(child: LibraryScreen()),
-                    RepaintBoundary(child: SearchScreen()),
-                    RepaintBoundary(child: SettingsScreen()),
-                  ],
+              child: ShellTabScope(
+                tab: _tab,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _tab,
+                  builder: (_, selectedIndex, child) => IndexedStack(
+                    index: selectedIndex,
+                    children: const [
+                      RepaintBoundary(child: HomeScreen()),
+                      RepaintBoundary(child: LibraryScreen()),
+                      RepaintBoundary(child: SearchScreen()),
+                      RepaintBoundary(child: SettingsScreen()),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -420,91 +429,104 @@ class _MainShellState extends ConsumerState<MainShell>
       ),
     );
 
-    return ScaffoldMessenger(
+    final shell = ScaffoldMessenger(
         key: _messengerKey,
         child: Stack(
-      children: [
-        scaffold,
+          children: [
+            scaffold,
 
-        // Floating dock — removed from the layer tree once invisible so the
-        // BackdropFilter doesn't force GPU compositing during player modals.
-        if (floatingNav)
-          Positioned(
-            bottom: safeBottom + _kDockBottom,
-            left: 0,
-            right: 0,
-            child: AnimatedBuilder(
-              animation: _playerAnim,
-              builder: (_, child) {
-                final opacity = (1 - _playerAnim.value * 5).clamp(0.0, 1.0);
-                if (opacity == 0.0) return const SizedBox.shrink();
-                return IgnorePointer(
-                  ignoring: _playerAnim.value > 0.1,
-                  child: Opacity(opacity: opacity, child: child!),
-                );
-              },
-              child: _buildFloatingDock(scheme),
-            ),
-          ),
-
-        // Black underlay fades in as the player opens to prevent the scaffold
-        // content from showing through before the player gradient covers it.
-        if (hasSong)
-          AnimatedBuilder(
-            animation: _playerAnim,
-            builder: (_, __) => IgnorePointer(
-              ignoring: true,
-              child: Opacity(
-                opacity: _playerAnim.value.clamp(0.0, 1.0),
-                child: const ColoredBox(
-                    color: Colors.black, child: SizedBox.expand()),
+            // Floating dock — removed from the layer tree once invisible so the
+            // BackdropFilter doesn't force GPU compositing during player modals.
+            if (floatingNav)
+              Positioned(
+                bottom: safeBottom + _kDockBottom,
+                left: 0,
+                right: 0,
+                child: AnimatedBuilder(
+                  animation: _playerAnim,
+                  builder: (_, child) {
+                    final opacity = (1 - _playerAnim.value * 5).clamp(0.0, 1.0);
+                    if (opacity == 0.0) return const SizedBox.shrink();
+                    return IgnorePointer(
+                      ignoring: _playerAnim.value > 0.1,
+                      child: Opacity(opacity: opacity, child: child!),
+                    );
+                  },
+                  child: _buildFloatingDock(scheme),
+                ),
               ),
-            ),
-          ),
 
-        // Full player
-        if (hasSong)
-          AnimatedBuilder(
-            animation: _playerAnim,
-            builder: (_, child) {
-              final t = _playerAnim.value;
-              // Tickers (the wavy progress line, marquees) stop while the
-              // player is off screen.
-              return TickerMode(
-                enabled: t >= 0.01,
-                child: IgnorePointer(
-                  ignoring: t < 0.01,
-                  child: Transform.translate(
-                    offset: Offset(0, screenH * (1 - t)),
-                    child: child,
+            // Black underlay fades in as the player opens to prevent the scaffold
+            // content from showing through before the player gradient covers it.
+            if (hasSong)
+              AnimatedBuilder(
+                animation: _playerAnim,
+                builder: (_, __) => IgnorePointer(
+                  ignoring: true,
+                  child: Opacity(
+                    opacity: _playerAnim.value.clamp(0.0, 1.0),
+                    child: const ColoredBox(
+                        color: Colors.black, child: SizedBox.expand()),
                   ),
                 ),
-              );
-            },
-            child: MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                padding: MediaQuery.of(context).viewPadding,
               ),
-              // Own messenger + transparent Scaffold: snacks raised from the
-              // player show on the player. Through the shell's messenger they
-              // landed on the shell Scaffold *behind* the player and popped
-              // up over the list only after the player was closed.
-              child: RepaintBoundary(
-                child: ScaffoldMessenger(
-                  child: Scaffold(
-                    backgroundColor: Colors.transparent,
-                    resizeToAvoidBottomInset: false,
-                    body: NowPlayingScreen(
-                      controller: _playerAnim,
-                      onClose: _closePlayer,
+
+            // Full player
+            if (hasSong)
+              AnimatedBuilder(
+                animation: _playerAnim,
+                builder: (_, child) {
+                  final t = _playerAnim.value;
+                  // Tickers (the wavy progress line, marquees) stop while the
+                  // player is off screen.
+                  return TickerMode(
+                    enabled: t >= 0.01,
+                    child: IgnorePointer(
+                      ignoring: t < 0.01,
+                      child: Transform.translate(
+                        offset: Offset(0, screenH * (1 - t)),
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
+                child: MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    padding: MediaQuery.of(context).viewPadding,
+                  ),
+                  // Own messenger + transparent Scaffold: snacks raised from the
+                  // player show on the player. Through the shell's messenger they
+                  // landed on the shell Scaffold *behind* the player and popped
+                  // up over the list only after the player was closed.
+                  child: RepaintBoundary(
+                    child: ScaffoldMessenger(
+                      child: Scaffold(
+                        backgroundColor: Colors.transparent,
+                        resizeToAvoidBottomInset: false,
+                        body: NowPlayingScreen(
+                          controller: _playerAnim,
+                          onClose: _closePlayer,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-      ],
-    )); // Stack / ScaffoldMessenger
+          ],
+        )); // Stack / ScaffoldMessenger
+
+    // System Back (Android) closes Now Playing first, like Escape does.
+    return ValueListenableBuilder<bool>(
+      valueListenable: _playerOpen,
+      builder: (_, open, child) => PopScope(
+        canPop: !open,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _closePlayer();
+        },
+        child: child!,
+      ),
+      child: shell,
+    );
   }
 }
 

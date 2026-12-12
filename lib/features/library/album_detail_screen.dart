@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/album.dart';
-import '../../core/audio/shuffle_mode.dart';
 import '../../core/providers.dart';
 import '../../shared/widgets/error_notice.dart';
 import '../../shared/utils/song_actions.dart';
-import '../../shared/widgets/detail_actions.dart';
+import '../../shared/widgets/play_button_group.dart';
 import '../../shared/widgets/detail_header.dart';
 import '../../shared/widgets/song_tile.dart';
 import '../playlists/add_to_playlist_sheet.dart';
+import '../player/page_mini_player.dart';
 
 class AlbumDetailScreen extends ConsumerWidget {
   final Album album;
@@ -20,6 +20,7 @@ class AlbumDetailScreen extends ConsumerWidget {
     final songs = songsAsync.valueOrNull;
 
     return Scaffold(
+      bottomNavigationBar: const PageMiniPlayer(),
       body: CustomScrollView(
         slivers: [
           DetailHeader(
@@ -39,25 +40,40 @@ class AlbumDetailScreen extends ConsumerWidget {
               ),
             ],
           ),
+          // The same button group as playlist and collection pages. Play and
+          // Shuffle stay on the page (its mini player shows what started).
           SliverToBoxAdapter(
-            child: DetailActions(
-              onPlay: songs == null || songs.isEmpty
-                  ? null
-                  : () {
-                      ref.read(audioHandlerNotifierProvider)?.loadQueue(songs);
-                      Navigator.pop(context);
-                    },
-              onShuffle: songs == null || songs.isEmpty
-                  ? null
-                  : () async {
-                      final h = ref.read(audioHandlerNotifierProvider);
-                      if (h == null) return;
-                      await h.applyShuffleMode(ShuffleMode.shuffle);
-                      await h.loadQueue(songs);
-                      if (context.mounted) Navigator.pop(context);
-                    },
-              onDownload: () => downloadAlbum(context, ref, album),
-              downloadTooltip: 'Download album',
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: PlayButtonGroup(
+                onPlay: songs == null || songs.isEmpty
+                    ? null
+                    : () async => ref
+                        .read(audioHandlerNotifierProvider)
+                        ?.loadQueue(songs),
+                actions: [
+                  GroupAction(
+                    icon: Icons.shuffle_rounded,
+                    tooltip: 'Shuffle',
+                    onTap: songs == null || songs.isEmpty
+                        ? null
+                        : () async => ref
+                            .read(audioHandlerNotifierProvider)
+                            ?.shuffleAndPlay(songs),
+                  ),
+                  GroupAction(
+                    icon: Icons.download_rounded,
+                    tooltip: 'Download album',
+                    background: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHigh,
+                    foreground: Theme.of(context)
+                        .colorScheme
+                        .onSurfaceVariant,
+                    onTap: () => downloadAlbum(context, ref, album),
+                  ),
+                ],
+              ),
             ),
           ),
           // Songs

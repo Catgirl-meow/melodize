@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/audio/shuffle_mode.dart';
 import '../../core/library/artist_profile.dart' show formatRuntime;
 import '../../core/library/library_overview.dart';
 import '../../core/library/local_search.dart'
@@ -56,6 +55,14 @@ bool _matches(String query, String haystack) {
   final folded = foldForSearch(haystack);
   return terms.every(folded.contains);
 }
+
+/// The songs Library → Songs shows for [query]. The selection bar works on
+/// these, so Select all and the bulk actions never reach songs the search
+/// filter hides.
+List<Song> librarySongsMatching(String query, List<Song> songs) => [
+      for (final s in songs)
+        if (_matches(query, '${s.title} ${s.artist} ${s.album}')) s
+    ];
 
 /// Clears the shell's mini player + bar at the end of a list.
 Widget _endPadding(BuildContext context) => SliverPadding(
@@ -295,10 +302,7 @@ class LibrarySongsView extends ConsumerWidget {
             return staleNotice ?? const Center(child: Text('No songs found'));
           }
           final downloadedIds = ref.watch(downloadedSongIdsProvider);
-          final filtered = [
-            for (final s in rawSongs)
-              if (_matches(query, '${s.title} ${s.artist} ${s.album}')) s
-          ];
+          final filtered = librarySongsMatching(query, rawSongs);
           final songs = applySongSort(filtered, sort, ascending, downloadedIds);
           final selecting = selection.active;
           return CustomScrollView(
@@ -937,8 +941,7 @@ class LibraryOverview extends ConsumerWidget {
                     : () async {
                         final h = ref.read(audioHandlerNotifierProvider);
                         if (h == null) return;
-                        await h.applyShuffleMode(ShuffleMode.shuffle);
-                        await h.loadQueue(songs);
+                        await h.shuffleAndPlay(songs);
                       },
               ),
             ];

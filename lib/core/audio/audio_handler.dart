@@ -113,6 +113,9 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   /// when a transition ends.
   double _userVolume = 1.0;
 
+  /// The volume the M key mutes from, so the next press restores it.
+  double _volumeBeforeMute = 1.0;
+
   Timer? _sleepTimer;
   bool _nowPlayingReported = false;
   bool _scrobbled = false;
@@ -384,6 +387,11 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         _mediaItemGeneration++;
         mediaItem.add(null);
       }
+      // At the end of the queue just_audio stays "playing", so every play
+      // button kept showing Pause. Pause instead; play() replays the song.
+      if (state == ProcessingState.completed && player.playing) {
+        unawaited(player.pause());
+      }
     });      // Track shuffle history and correct auto-advance in virtual orders.
       player.currentIndexStream.listen((index) {
       if (index == null) return;
@@ -423,8 +431,23 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         return;
       }
       if (_shuffleOrder.isNotEmpty && !_isTransitionFading) {
-          // Only correct on natural auto-advance (index + 1).
-        final isAutoAdvance = prevPhysical != null && index == prevPhysical + 1;
+        // Only correct on natural auto-advance (index + 1). A song that is
+        // already the planned position was reached by our own seek (a DJ
+        // fade or the virtual advance): mpv can report its index after that
+        // seek completed, and "correcting" it skipped the song, e.g. one
+        // queued with Play next, which sits at physical index + 1.
+        final isAutoAdvance = prevPhysical != null &&
+            index == prevPhysical + 1 &&
+            _physicalToVirtual[index] != _shufflePos;
+        if (isAutoAdvance &&
+            !_useNativeShuffleOrder &&
+            player.loopMode == LoopMode.off &&
+            _physicalToVirtual[prevPhysical] == _shuffleOrder.length - 1) {
+          // The player ran past the end of the shuffled queue onto a song
+          // already played (the lead-time stop above came too late).
+          _finishVirtualQueue(prevPhysical);
+          return;
+        }
         if (isAutoAdvance) {
           final nextVp = _shufflePos + 1;
           if (nextVp < _shuffleOrder.length) {
@@ -803,6 +826,10 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     _shuffleOrder = [];
     _shufflePos = 0;
     _physicalToVirtual = {};
+    // A new queue gets a new order. The seed only keeps one queue's order
+    // stable across replanning; reused, every Shuffle in a session repeated
+    // the same order.
+    _shuffleSeed = null;
     if (_shuffleMode != ShuffleMode.off) {
       _ensureShuffleSeed();
     }
@@ -838,6 +865,15 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     }
   }
 
+  /// The Shuffle buttons: plays [songs] shuffled, starting with a random
+  /// song. loadQueue keeps the start song first, so starting at index 0
+  /// always opened with the list's first song.
+  Future<void> shuffleAndPlay(List<Song> songs) async {
+    if (songs.isEmpty) return;
+    await applyShuffleMode(ShuffleMode.shuffle);
+    await loadQueue(songs, startIndex: Random().nextInt(songs.length));
+  }
+
   Future<void> playNext(Song song) async {
     await _cancelCrossfade(resumeRendered: true);
     if (_config == null) return;
@@ -848,7 +884,17 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     _queue.playNext(song);
     _loadQueueSongs = List.from(_queue.songs);
     _invalidateSnapshotCaches();
-    await _playlistSource.insert(idx, _songToSource(song));
+    if (isDesktopPlatform && idx < _playlistSource.length) {
+      // just_audio_media_kit 2.1.0 inserts by appending and then moving
+      // index `length` (one past the end), so mpv kept the song at the end
+      // while just_audio placed it at idx: from then on the app and mpv
+      // disagreed on which song each index is, and the next song played was
+      // not the one queued. Its move() does pass mpv the right indices.
+      await _playlistSource.add(_songToSource(song));
+      await _playlistSource.move(_playlistSource.length - 1, idx);
+    } else {
+      await _playlistSource.insert(idx, _songToSource(song));
+    }
     if (hadVirtualOrder) {
       _insertIntoVirtualOrder(idx, _shufflePos + 1);
       _emitQueueSnapshot(immediate: true);
@@ -1027,7 +1073,28 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   // Playback controls (override for audio_service media buttons)
 
   @override
-  Future<void> play() => player.play();
+  Future<void> play() async {
+    // The queue ran out: the player is parked at the end of the last song.
+    // just_audio's play() would just sit there, so start that song again.
+    if (player.processingState == ProcessingState.completed) {
+      await _replayFinishedSong();
+    }
+    await player.play();
+  }
+
+  Future<void> _replayFinishedSong() async {
+    final index = player.currentIndex;
+    try {
+      await player.seek(Duration.zero, index: index);
+    } catch (e) {
+      _reportPlayerError("Couldn't replay this track", e);
+      return;
+    }
+    // The completed state cleared the system media item; the index did not
+    // change, so the sequence listener won't publish it again.
+    final song = currentSong;
+    if (song != null) unawaited(_emitMediaItem(song));
+  }
 
   @override
   Future<void> pause() async {
@@ -1039,6 +1106,29 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   Future<void> stop() async {
     await _cancelCrossfade();
     await player.stop();
+  }
+
+  /// Stops playback and empties the queue so nothing from it can be played
+  /// again. Used when the library server is switched: the old queue points
+  /// at that server's streams and at downloads that were just deleted.
+  Future<void> clearQueue() async {
+    _recalcGeneration++;
+    _recalcDebounceTimer?.cancel();
+    _recalcDebounceTimer = null;
+    await stop();
+    _queue.load(const []);
+    _loadQueueSongs = [];
+    _lastKnownPhysicalIndex = null;
+    _shuffleHistory.clear();
+    _lastHistoryIndex = null;
+    _shuffleOrder = [];
+    _shufflePos = 0;
+    _physicalToVirtual = {};
+    _invalidateSnapshotCaches();
+    // Stopped, so this only edits just_audio's own copy of the sequence; the
+    // current song becomes null and the mini player goes away.
+    await _playlistSource.clear();
+    _emitQueueSnapshot(immediate: true);
   }
 
   @override
@@ -1620,12 +1710,26 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         return;
       }
       final vp = _physicalToVirtual[index];
-      if (vp == null || vp + 1 >= _shuffleOrder.length) return;
-      final next = _shuffleOrder[vp + 1];
-      // The natural advance already lands on the right song.
-      if (next == index + 1 || next < 0 || next >= _playlistSource.length) {
+      if (vp == null) return;
+      final length = _playlistSource.length;
+      final loopAll = player.loopMode == LoopMode.all;
+      final int next;
+      if (vp + 1 < _shuffleOrder.length) {
+        next = _shuffleOrder[vp + 1];
+      } else if (loopAll) {
+        next = _shuffleOrder.first;
+      } else {
+        // The last song of the shuffled queue. Unless it is also physically
+        // last (the player then completes by itself), mpv would go on to
+        // physical index + 1, a song already played.
+        if (index >= length - 1) return;
+        _virtualAdvanceFrom = index;
+        _finishVirtualQueue(index);
         return;
       }
+      // The natural advance already lands on the right song.
+      final natural = index + 1 < length ? index + 1 : (loopAll ? 0 : -1);
+      if (next == natural || next < 0 || next >= length) return;
       _virtualAdvanceFrom = index;
       if (_crossfadeActive && _crossfadeNextIndex == next) {
         // A DJ fade-out that runs into the end of the song: hand over now.
@@ -1636,7 +1740,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         return;
       }
       if (_isTransitionFading) return;
-      _shufflePos = vp + 1;
+      _shufflePos = _physicalToVirtual[next] ?? vp + 1;
       _seekingVirtual = true;
       player
           .seek(Duration.zero, index: next)
@@ -1645,6 +1749,22 @@ class MelodizeAudioHandler extends BaseAudioHandler {
       _queue.setCurrentIndex(next);
       _emitQueueSnapshot(immediate: true);
     });
+  }
+
+  /// Linux: the shuffled queue ran out on [index], which is not the last
+  /// song of the physical playlist. End there as any queue ends: paused at
+  /// the start of that song, so Play replays it.
+  void _finishVirtualQueue(int index) {
+    _seekingVirtual = true;
+    player
+        .pause()
+        .then((_) => player.seek(Duration.zero, index: index))
+        .catchError((Object e) => debugPrint('End of shuffled queue: $e'))
+        .whenComplete(() => _seekingVirtual = false);
+    _queue.setCurrentIndex(index);
+    final vp = _physicalToVirtual[index];
+    if (vp != null) _shufflePos = vp;
+    _emitQueueSnapshot(immediate: true);
   }
 
   void _initScrobbling() {
@@ -2622,6 +2742,19 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     player.setVolume(vol);
   }
 
+  /// Mutes, or restores the volume from before the mute. When the volume
+  /// reached 0 another way (the slider), it restores the last muted-from
+  /// volume, full volume if there is none.
+  void toggleMute() {
+    if (_userVolume > 0) {
+      _volumeBeforeMute = _userVolume;
+      _userVolume = 0.0;
+    } else {
+      _userVolume = _volumeBeforeMute > 0 ? _volumeBeforeMute : 1.0;
+    }
+    player.setVolume(_userVolume);
+  }
+
   bool _handleMediaKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
 
@@ -2684,8 +2817,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         _adjustVolume(0.05);
         return true;
       case LogicalKeyboardKey.keyM:
-        _userVolume = player.volume > 0 ? 0.0 : 1.0;
-        player.setVolume(_userVolume);
+        toggleMute();
         return true;
       case LogicalKeyboardKey.keyS:
         toggleShuffle();

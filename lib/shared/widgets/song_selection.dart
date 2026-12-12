@@ -43,7 +43,9 @@ class SongSelection extends ChangeNotifier {
 class SongSelectionAppBar extends ConsumerWidget implements PreferredSizeWidget {
   final SongSelection selection;
 
-  /// Every song in the list, for Select all and to resolve the picked ids.
+  /// Every song the list shows, for Select all and to resolve the picked
+  /// ids. Pass only what is visible: songs a filter hides are not acted on
+  /// even when picked earlier.
   final List<Song> songs;
 
   /// Extra actions for this list (e.g. "Remove from playlist").
@@ -75,7 +77,8 @@ class SongSelectionAppBar extends ConsumerWidget implements PreferredSizeWidget 
         onPressed: selection.clear,
         icon: const Icon(Icons.close_rounded),
       ),
-      title: Text('${selection.length} selected'),
+      // Counts what the actions will act on, not ids a filter now hides.
+      title: Text('${picked.length} selected'),
       actions: [
         if (library.isNotEmpty)
           IconButton(

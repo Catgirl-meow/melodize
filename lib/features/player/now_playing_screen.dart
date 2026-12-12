@@ -662,53 +662,169 @@ class _PlayerPage extends StatelessWidget {
     required this.onLyricsOpen,
   });
 
+  // Pages lower than this that are also clearly wider than tall (phone
+  // landscape, a short desktop window) put the cover beside the controls;
+  // stacked, the cover would shrink to a thumbnail.
+  static const _sideBySideMaxHeight = 560.0;
+
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
-    final artSize = math.min(size.width - 48, size.height * 0.42);
+    // The cover is never taller than this share of the screen (the size it
+    // always had on phones); the layout below may make it smaller.
+    final artCap = MediaQuery.sizeOf(context).height * 0.42;
+    final chips = song.isExternal
+        ? _RecommendationChips(song: song, fg: fgAccent)
+        : null;
+    final controls = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _SongInfoRow(song: song, fgAccent: fgAccent),
+        const SizedBox(height: 16),
+        const RepaintBoundary(child: _SeekSlider()),
+        // Desktop only: on mobile the hardware volume keys control the app,
+        // while on Linux they control the output device.
+        if (isDesktopPlatform) ...[
+          const SizedBox(height: 8),
+          const RepaintBoundary(child: _VolumeSlider()),
+        ],
+        const SizedBox(height: 4),
+        const RepaintBoundary(child: _PlayControls()),
+        const SizedBox(height: 12),
+        RepaintBoundary(
+          child: _BottomActions(
+            fg: fgAccent,
+            sleepNotifier: sleepNotifier,
+            onSleepTimer: onSleepTimer,
+            onQueueOpen: onQueueOpen,
+            onLyricsOpen: onLyricsOpen,
+          ),
+        ),
+      ],
+    );
+    // The cover takes whatever size the layout gives it.
+    final art = LayoutBuilder(
+      builder: (context, c) => c.maxWidth < _PlayerPageLayout.minArt
+          ? const SizedBox.shrink()
+          : Center(
+              child: RepaintBoundary(
+                child: _AlbumArt(
+                    coverUrl: coverUrl,
+                    artSize: c.maxWidth,
+                    localPath: song.localPath),
+              ),
+            ),
+    );
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Column(
-        children: [
-          const Spacer(flex: 1),
-          if (song.isExternal) ...[
-            _RecommendationChips(song: song, fg: fgAccent),
-            const SizedBox(height: 16),
-          ],
-          RepaintBoundary(
-            child: _AlbumArt(
-                coverUrl: coverUrl,
-                artSize: artSize,
-                localPath: song.localPath),
-          ),
-          const Spacer(flex: 1),
-          _SongInfoRow(song: song, fgAccent: fgAccent),
-          const SizedBox(height: 16),
-          const RepaintBoundary(child: _SeekSlider()),
-          // Desktop only: on mobile the hardware volume keys control the app,
-          // while on Linux they control the output device.
-          if (isDesktopPlatform) ...[
-            const SizedBox(height: 8),
-            const RepaintBoundary(child: _VolumeSlider()),
-          ],
-          const SizedBox(height: 4),
-          const RepaintBoundary(child: _PlayControls()),
-          const SizedBox(height: 12),
-          RepaintBoundary(
-            child: _BottomActions(
-              fg: fgAccent,
-              sleepNotifier: sleepNotifier,
-              onSleepTimer: onSleepTimer,
-              onQueueOpen: onQueueOpen,
-              onLyricsOpen: onLyricsOpen,
+      child: LayoutBuilder(builder: (context, c) {
+        final sideBySide = c.maxHeight < _sideBySideMaxHeight &&
+            c.maxWidth >= c.maxHeight * 1.3;
+        if (sideBySide) {
+          final side = math.min(c.maxHeight - 32, c.maxWidth * 0.42);
+          return Row(
+            children: [
+              SizedBox.square(dimension: side, child: art),
+              const SizedBox(width: 32),
+              Expanded(
+                child: Center(
+                  child: _fitHeight(
+                    width: math.min(c.maxWidth - side - 32, 520),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (chips != null) ...[
+                          chips,
+                          const SizedBox(height: 16),
+                        ],
+                        controls,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+        return CustomMultiChildLayout(
+          delegate: _PlayerPageLayout(artCap: artCap),
+          children: [
+            if (chips != null)
+              LayoutId(id: _PlayerPageSlot.chips, child: chips),
+            LayoutId(id: _PlayerPageSlot.art, child: art),
+            LayoutId(
+              id: _PlayerPageSlot.controls,
+              child: _fitHeight(width: c.maxWidth, child: controls),
             ),
-          ),
-          const Spacer(flex: 1),
-        ],
-      ),
+          ],
+        );
+      }),
     );
   }
+
+  /// [child] at [width] and its natural height, scaled down as a whole when
+  /// the space is lower than that, so every control stays on screen and
+  /// tappable instead of being cut off.
+  static Widget _fitHeight({required double width, required Widget child}) =>
+      FittedBox(
+        fit: BoxFit.scaleDown,
+        child: SizedBox(width: width, child: child),
+      );
+}
+
+enum _PlayerPageSlot { chips, art, controls }
+
+/// The stacked player page: the controls keep their height and the cover
+/// gets what is left (at most [artCap]). The spare height is split evenly
+/// above the cover, between it and the controls, and below them.
+class _PlayerPageLayout extends MultiChildLayoutDelegate {
+  final double artCap;
+
+  _PlayerPageLayout({required this.artCap});
+
+  /// Below this the cover is left out rather than drawn as a speck.
+  static const minArt = 64.0;
+  static const _chipsGap = 16.0;
+  static const _minGap = 8.0;
+
+  @override
+  void performLayout(Size size) {
+    var chips = Size.zero;
+    var chipsHeight = 0.0;
+    if (hasChild(_PlayerPageSlot.chips)) {
+      chips = layoutChild(
+          _PlayerPageSlot.chips, BoxConstraints(maxWidth: size.width));
+      chipsHeight = chips.height + _chipsGap;
+    }
+    final controls = layoutChild(
+      _PlayerPageSlot.controls,
+      BoxConstraints(
+        minWidth: size.width,
+        maxWidth: size.width,
+        maxHeight: math.max(0, size.height - chipsHeight),
+      ),
+    );
+    final free = size.height - chipsHeight - controls.height;
+    var side = math.min(math.min(size.width, artCap), free - 3 * _minGap);
+    if (side < minArt) side = 0;
+    layoutChild(_PlayerPageSlot.art, BoxConstraints.tight(Size.square(side)));
+    // Without a cover there are two gaps, so the controls sit centred.
+    final gap = math.max(0.0, (free - side) / (side > 0 ? 3 : 2));
+
+    var y = gap;
+    if (hasChild(_PlayerPageSlot.chips)) {
+      positionChild(
+          _PlayerPageSlot.chips, Offset((size.width - chips.width) / 2, y));
+      y += chipsHeight;
+    }
+    positionChild(_PlayerPageSlot.art, Offset((size.width - side) / 2, y));
+    if (side > 0) y += side + gap;
+    positionChild(_PlayerPageSlot.controls, Offset(0, y));
+  }
+
+  @override
+  bool shouldRelayout(_PlayerPageLayout oldDelegate) =>
+      oldDelegate.artCap != artCap;
 }
 
 class _AlbumArt extends ConsumerWidget {
@@ -1321,7 +1437,7 @@ class _VolumeSliderState extends ConsumerState<_VolumeSlider> {
           ),
           padding: EdgeInsets.zero,
           visualDensity: VisualDensity.compact,
-          onPressed: () => handler?.player.setVolume(_volume > 0 ? 0.0 : 1.0),
+          onPressed: () => handler?.toggleMute(),
         ),
         Expanded(
           child: SliderTheme(
