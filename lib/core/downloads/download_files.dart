@@ -41,6 +41,21 @@ String partPathFor(String finalPath) => '$finalPath.part';
 String _safeFileName(String id) =>
     id.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
 
+/// Extensions a downloaded audio file may get. The server's `suffix` is
+/// only used when it is one of these: it comes from the server, and a value
+/// such as `flac/../../x` must never become part of a path.
+const allowedAudioExtensions = {
+  'mp3', 'flac', 'ogg', 'oga', 'opus', 'm4a', 'm4b', 'mp4', 'aac', 'alac',
+  'wav', 'aif', 'aiff', 'wma', 'ape', 'wv', 'mpc', 'dsf', 'dff', 'webm',
+  'mka', 'caf',
+};
+
+/// [suffix] lower-cased when it is in [allowedAudioExtensions], else null.
+String? safeAudioExtension(String? suffix) {
+  final s = suffix?.trim().toLowerCase();
+  return s != null && allowedAudioExtensions.contains(s) ? s : null;
+}
+
 /// Picks the file extension for downloaded audio from the response
 /// Content-Type. [fallbackSuffix] (the server's original suffix) is used only
 /// when the type is missing or unrecognised.
@@ -70,9 +85,7 @@ String audioExtensionFor({String? contentType, String? fallbackSuffix}) {
   };
   final fromType = type == null ? null : byType[type];
   if (fromType != null) return fromType;
-  final suffix = fallbackSuffix?.trim().toLowerCase();
-  if (suffix != null && suffix.isNotEmpty) return suffix;
-  return 'mp3';
+  return safeAudioExtension(fallbackSuffix) ?? 'mp3';
 }
 
 /// True when a Subsonic binary endpoint answered with an API error body

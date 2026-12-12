@@ -13,8 +13,8 @@ Auth: X-API-Key header.
 Config: /etc/melodize-companion/config.json
 """
 
-import hashlib, hmac, http.server, json, logging, os, pathlib, re
-import secrets, sqlite3, subprocess, sys, threading, time, urllib.parse
+import hashlib, hmac, http.server, ipaddress, json, logging, os, pathlib, re
+import secrets, socket, sqlite3, subprocess, sys, threading, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
@@ -51,9 +51,14 @@ _job_created: dict[str, float] = {}
 
 # Finished jobs are kept this long so the app can still poll their result.
 JOB_TTL_SECONDS = 6 * 3600
-# Upper bound on concurrent yt-dlp/deemix processes.
+# Upper bound on concurrent yt-dlp/deemix processes (a fixed worker pool,
+# so waiting jobs hold no thread).
 MAX_CONCURRENT_DOWNLOADS = 3
-_download_slots = threading.BoundedSemaphore(MAX_CONCURRENT_DOWNLOADS)
+# Download jobs queued or running at once; more are refused with 429.
+MAX_PENDING_DOWNLOADS = 50
+# Open client connections at once (each gets a thread before its key is
+# checked); more are closed straight away.
+MAX_CONNECTIONS = 64
 
 MAX_BODY_BYTES = 1 << 20
 MAX_BATCH_SONG_IDS = 20000
@@ -78,6 +83,20 @@ def _register_job(job_id: str, job: dict) -> None:
 
 def _new_job(job_id: str, url: str) -> None:
     _register_job(job_id, {"status": "queued", "url": url, "error": None, "path": None})
+
+
+def _admit_download_job(job_id: str, url: str) -> bool:
+    """Register a download job unless MAX_PENDING_DOWNLOADS are already
+    queued or running. Counting and registering happen under one lock."""
+    _prune_jobs()
+    with _jobs_lock:
+        pending = sum(1 for j in _jobs.values()
+                      if "url" in j and j.get("status") in ("queued", "downloading"))
+        if pending >= MAX_PENDING_DOWNLOADS:
+            return False
+        _jobs[job_id] = {"status": "queued", "url": url, "error": None, "path": None}
+        _job_created[job_id] = time.time()
+        return True
 
 
 def _host_of(url: str) -> str:
@@ -109,6 +128,31 @@ def validate_download_url(url: str) -> Optional[str]:
         return "url is not valid"
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return "url must be an http(s) URL"
+    return None
+
+
+def check_download_destination(url: str, cfg: dict) -> Optional[str]:
+    """Return an error message when *url*'s host resolves to a loopback,
+    private, link-local or otherwise non-public address.
+
+    The downloader runs on the server, so without this a client with the
+    key could make it fetch from services only the server can reach (the
+    LAN, cloud metadata endpoints, other local daemons). Set
+    ``allow_private_download_urls`` to true to download from the LAN.
+    yt-dlp follows redirects on its own; firewall the service's outbound
+    traffic when that matters (see docs/companion.md).
+    """
+    if cfg.get("allow_private_download_urls"):
+        return None
+    host = urllib.parse.urlsplit(url).hostname or ""
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError):
+        return f"could not resolve {host}"
+    for info in infos:
+        addr = ipaddress.ip_address(info[4][0].split("%", 1)[0])
+        if not addr.is_global:
+            return f"{host} resolves to a non-public address ({addr})"
     return None
 
 
@@ -243,8 +287,7 @@ def _write_deemix_arl(arl: str) -> None:
 
 def _run_download(job_id: str, url: str, cfg: dict, deezer_arl: str = "") -> None:
     try:
-        with _download_slots:
-            _run_download_inner(job_id, url, cfg, deezer_arl)
+        _run_download_inner(job_id, url, cfg, deezer_arl)
     except Exception as e:
         # Safety net: ensure the job never gets stuck in "downloading" forever.
         log.exception(f"[job {job_id}] unexpected error")
@@ -634,14 +677,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(400, {"error": "deezer_arl is not a valid ARL"})
             return
 
+        err = check_download_destination(url, self.server.cfg)
+        if err:
+            self._send(400, {"error": err})
+            return
+
         job_id = secrets.token_urlsafe(12)
-        _new_job(job_id, url)
-        t = threading.Thread(
-            target=_run_download,
-            args=(job_id, url, self.server.cfg, deezer_arl),
-            daemon=True,
-        )
-        t.start()
+        if not _admit_download_job(job_id, url):
+            self._send(429, {"error": "too many downloads queued, try again later"})
+            return
+        self.server.download_executor.submit(
+            _run_download, job_id, url, self.server.cfg, deezer_arl)
         self._send(202, {"job_id": job_id, "status": "queued"})
 
     # --- Audio analysis ---
@@ -926,11 +972,34 @@ class _Server(http.server.ThreadingHTTPServer):
     def __init__(self, addr, handler, cfg):
         self.cfg = cfg
         self.executor = ThreadPoolExecutor(max_workers=cfg.get("analysis_threads", 2))
+        self.download_executor = ThreadPoolExecutor(
+            max_workers=MAX_CONCURRENT_DOWNLOADS, thread_name_prefix="download")
+        self._conn_slots = threading.BoundedSemaphore(
+            int(cfg.get("max_connections", MAX_CONNECTIONS)))
         self.analysis_cache = AnalysisCache(
             cfg.get("analysis_cache_path",
                     "/var/lib/melodize-companion/analysis_cache.db")
         )
         super().__init__(addr, handler)
+
+    # Bound the threads ThreadingHTTPServer starts: one per connection, before
+    # the request (and its key) has even been read.
+    def process_request(self, request, client_address):
+        if not self._conn_slots.acquire(blocking=False):
+            log.warning("Too many connections; dropping %s", client_address[0])
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_slots.release()
 
 
 def main():

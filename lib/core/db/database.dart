@@ -336,17 +336,52 @@ class AppDatabase extends _$AppDatabase {
       });
 
   // --- Debug export ---
-  /// Writes a consistent copy of the database to [path] for offline
-  /// analysis (Settings → Debug), with the server login removed: the copy
-  /// holds play history, the library cache and likes, never credentials.
+  /// Writes a copy of the database to [path] for offline analysis
+  /// (Settings → Debug): play history, the library cache and likes, never
+  /// the server login.
+  ///
+  /// The copy is a fresh database holding only the rows meant for it. A
+  /// whole-file copy with the login deleted afterwards is not safe: SQLite
+  /// leaves deleted rows in free pages unless secure_delete is on, and the
+  /// SQLite bundled with the Linux build has it off.
   Future<void> exportForAnalysis(String path) async {
     final file = File(path);
     if (await file.exists()) await file.delete();
     final quoted = path.replaceAll("'", "''");
-    await customStatement("VACUUM INTO '$quoted'");
+    final version =
+        (await customSelect('PRAGMA user_version').getSingle()).data.values.first;
+    final schema = await customSelect(
+      "SELECT type, name, tbl_name, sql FROM sqlite_master "
+      "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
+      "ORDER BY type = 'table' DESC",
+    ).get();
     await customStatement("ATTACH DATABASE '$quoted' AS export_copy");
     try {
-      await customStatement('DELETE FROM export_copy.server_config');
+      await transaction(() async {
+        for (final row in schema) {
+          final type = row.read<String>('type');
+          final sql = row.read<String>('sql');
+          // sqlite_master keeps CREATE statements normalised to
+          // "CREATE TABLE name ..." / "CREATE [UNIQUE] INDEX name ON ...".
+          final created = RegExp(r'^CREATE (TABLE|INDEX|UNIQUE INDEX) ')
+              .firstMatch(sql);
+          if (created == null) {
+            throw StateError('Export: unexpected schema entry $type '
+                '${row.read<String>('name')}');
+          }
+          await customStatement(sql.replaceRange(
+              0, created.end, 'CREATE ${created[1]} export_copy.'));
+        }
+        for (final row in schema) {
+          if (row.read<String>('type') != 'table') continue;
+          final table = row.read<String>('name');
+          if (table == serverConfig.actualTableName) continue;
+          final name = '"${table.replaceAll('"', '""')}"';
+          await customStatement(
+              'INSERT INTO export_copy.$name SELECT * FROM main.$name');
+        }
+        await customStatement('PRAGMA export_copy.user_version = $version');
+      });
     } finally {
       await customStatement('DETACH DATABASE export_copy');
     }

@@ -526,13 +526,29 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   /// it again itself; on a weak or flaky connection that download stalls or
   /// fails and the lock screen shows a blank tile or the previous song's
   /// cover.
+  ///
+  /// A server cover URL is never handed over: it carries the Subsonic
+  /// token, and audio_service publishes the art URI in media-session
+  /// metadata that other apps can read (Android's exported media browser
+  /// service, MPRIS on Linux). On a cache miss the item goes out without
+  /// art, the cover is fetched into the cache and the item is published
+  /// again with the file.
   Future<void> _emitMediaItem(Song song) async {
     final generation = ++_mediaItemGeneration;
     var artUri = _artUriFor(song, _config);
+    Uri? fetchLater;
     if (artUri != null && artUri.scheme.startsWith('http')) {
       final cached = await _cachedArtFile(artUri);
       if (generation != _mediaItemGeneration) return;
-      if (cached != null) artUri = cached;
+      if (cached != null) {
+        artUri = cached;
+      } else if (_carriesSubsonicAuth(artUri)) {
+        fetchLater = artUri;
+        artUri = null;
+      }
+    }
+    if (fetchLater != null) {
+      unawaited(_publishArtWhenCached(song.id, fetchLater, generation));
     }
     mediaItem.add(MediaItem(
       id: song.id,
@@ -544,6 +560,26 @@ class MelodizeAudioHandler extends BaseAudioHandler {
       artUri: artUri,
     ));
     _prefetchUpcomingArt();
+  }
+
+  static bool _carriesSubsonicAuth(Uri url) {
+    final q = url.queryParameters;
+    return q.containsKey('t') || q.containsKey('p') || q.containsKey('s');
+  }
+
+  /// Downloads [url] into the image cache and republishes the current item
+  /// with the file, unless another item was published in the meantime.
+  Future<void> _publishArtWhenCached(
+      String songId, Uri url, int generation) async {
+    try {
+      final file = await DefaultCacheManager().getSingleFile(url.toString());
+      final current = mediaItem.valueOrNull;
+      if (generation != _mediaItemGeneration || current?.id != songId) return;
+      mediaItem.add(current!.copyWith(artUri: Uri.file(file.path)));
+    } catch (e) {
+      // Best effort, like the prefetch: the controls show no art.
+      debugPrint('[Art] cover download failed for $songId: $e');
+    }
   }
 
   /// The image cache's file for [url], or null when it isn't cached yet.

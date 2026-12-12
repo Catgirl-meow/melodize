@@ -14,25 +14,39 @@ class CompanionClient {
       connectTimeout: const Duration(seconds: 8),
       receiveTimeout: const Duration(seconds: 15),
       headers: {'X-API-Key': apiKey},
+      // A redirect would carry the X-API-Key header to wherever it points.
+      followRedirects: false,
     ));
     // Accept self-signed certs, but only on a private network.
     allowSelfSignedOnPrivateHosts(_dio);
   }
 
-  // Returns true if reachable and the API key is valid.
-  // Does NOT follow redirects so mis-configured URLs don't appear healthy.
+  /// True when the companion is reachable **and** accepts the API key.
+  ///
+  /// `/health` is public, so it alone would report a wrong key as healthy
+  /// and enable delete-from-server. The key is checked by asking for the
+  /// status of a job that cannot exist: every companion version answers 404
+  /// "job not found" past its key check and 403 before it. Redirects are not
+  /// followed, so a misconfigured URL doesn't look healthy and the key isn't
+  /// sent on to another host.
   Future<bool> checkHealth() async {
+    final options = Options(
+      followRedirects: false,
+      validateStatus: (s) => s != null,
+    );
     try {
-      final resp = await _dio.get(
-        '/health',
-        options: Options(
-          followRedirects: false,
-          validateStatus: (s) => s != null,
-        ),
-      );
-      if (resp.statusCode != 200) return false;
-      final data = resp.data;
-      return data is Map && data['status'] == 'ok';
+      final health = await _dio.get('/health', options: options);
+      final data = health.data;
+      if (health.statusCode != 200 ||
+          !(data is Map && data['status'] == 'ok')) {
+        return false;
+      }
+      final probe =
+          await _dio.get('/api/songs/download/melodize-key-check', options: options);
+      final body = probe.data;
+      return probe.statusCode == 404 &&
+          body is Map &&
+          body['error'] == 'job not found';
     } catch (_) {
       return false;
     }

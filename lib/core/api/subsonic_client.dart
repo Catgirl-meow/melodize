@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:path/path.dart' as p;
 import '../downloads/download_files.dart';
 import '../models/song.dart';
 import '../models/album.dart';
@@ -396,13 +397,16 @@ class SubsonicClient {
           // /rest/download serves the original file, so its own suffix is
           // the truth (Navidrome labels .opus as the generic audio/ogg). A
           // transcode is named by what the server actually sent.
-          final original = song.suffix?.trim().toLowerCase();
-          final ext = quality == 'lossless' &&
-                  original != null &&
-                  original.isNotEmpty
+          final original = safeAudioExtension(song.suffix);
+          final ext = quality == 'lossless' && original != null
               ? original
               : audioExtensionFor(contentType: contentType);
-          return partPath = partPathFor('$basePath.$ext');
+          final target = '$basePath.$ext';
+          if (p.dirname(target) != p.dirname(basePath)) {
+            throw DownloadContentException(
+                'Refused to save outside the downloads folder: $target');
+          }
+          return partPath = partPathFor(target);
         },
         queryParameters: params,
         onReceiveProgress: onProgress,

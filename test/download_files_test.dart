@@ -28,6 +28,15 @@ void main() {
               fallbackSuffix: 'FLAC'),
           'flac');
       expect(audioExtensionFor(), 'mp3');
+      expect(audioExtensionFor(fallbackSuffix: '../../evil'), 'mp3');
+    });
+
+    test('only known audio extensions come from the server suffix', () {
+      expect(safeAudioExtension(' FLAC '), 'flac');
+      expect(safeAudioExtension('flac/../../.bashrc'), isNull);
+      expect(safeAudioExtension('sh'), isNull);
+      expect(safeAudioExtension(''), isNull);
+      expect(safeAudioExtension(null), isNull);
     });
 
     test('subsonic error bodies are detected and parsed', () {
@@ -95,6 +104,18 @@ void main() {
       expect(path, '${tmp.path}/s1.mp3');
       expect(await File(path).length(), 1000);
       expect(tmp.listSync().where((e) => e.path.endsWith('.part')), isEmpty);
+    });
+
+    test('a server suffix with a path in it cannot leave the folder',
+        () async {
+      final dir = Directory('${tmp.path}/dl')..createSync();
+      responses['/rest/download'] = ('audio/flac', List.filled(100, 7));
+      const evil = Song(
+          id: 's1', title: 'T', artist: 'A', album: 'B',
+          suffix: 'flac/../../escaped');
+      final path = await client.downloadSong(evil, '${dir.path}/s1');
+      expect(path, '${dir.path}/s1.flac');
+      expect(tmp.listSync().map((e) => e.path), [dir.path]);
     });
 
     test('an API error body fails loudly and leaves no file', () async {

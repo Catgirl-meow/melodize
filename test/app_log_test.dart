@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:melodize/core/errors/app_log.dart';
 
@@ -16,6 +17,32 @@ void main() {
         'GET /rest/ping?u=me&t=<redacted>&s=<redacted>&v=1.16.1');
     expect(AppLog.redact('Authorization: Bearer abc.def'),
         'Authorization: Bearer <redacted>');
+  });
+
+  test('redacts companion keys and credential fields', () {
+    const key = 'c0ffee1234567890';
+    expect(AppLog.redact('headers: {X-API-Key: $key, Accept: */*}'),
+        'headers: {X-API-Key: <redacted>, Accept: */*}');
+    expect(AppLog.redact('x-api-key=$key'), 'x-api-key=<redacted>');
+    expect(AppLog.redact('{"api_key": "$key", "port": 8765}'),
+        '{"api_key": "<redacted>", "port": 8765}');
+    expect(AppLog.redact("{'deezer_arl': '$key'}"),
+        "{'deezer_arl': '<redacted>'}");
+    expect(AppLog.redact('password=$key&user=me'),
+        'password=<redacted>&user=me');
+    expect(AppLog.redact('a token was refused'), 'a token was refused');
+  });
+
+  test('the console gets the redacted text too', () {
+    final printed = <String?>[];
+    final before = debugPrint;
+    debugPrint = (String? m, {int? wrapWidth}) => printed.add(m);
+    addTearDown(() => debugPrint = before);
+    AppLog.install();
+    debugPrint('GET /rest/ping?u=me&t=deadbeef X-API-Key: c0ffee12');
+    expect(printed.single,
+        'GET /rest/ping?u=me&t=<redacted> X-API-Key: <redacted>');
+    expect(AppLog.entries.last.message, printed.single);
   });
 
   test('keeps at most maxEntries, oldest dropped first', () {
