@@ -1353,8 +1353,10 @@ Future<void> _changeServer(BuildContext context, WidgetRef ref) async {
   if (confirmed != true || !context.mounted) return;
   final navigator = Navigator.of(context, rootNavigator: true);
 
+  // Empty the queue, not only stop it: its songs stream from the old server
+  // or play downloads deleted below, and the mini player would offer them.
   final handler = ref.read(audioHandlerNotifierProvider);
-  await handler?.stop();
+  await handler?.clearQueue();
   await handler?.resetPlaybackModes();
 
   try {

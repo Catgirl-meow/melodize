@@ -113,6 +113,9 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   /// when a transition ends.
   double _userVolume = 1.0;
 
+  /// The volume the M key mutes from, so the next press restores it.
+  double _volumeBeforeMute = 1.0;
+
   Timer? _sleepTimer;
   bool _nowPlayingReported = false;
   bool _scrobbled = false;
@@ -383,6 +386,11 @@ class MelodizeAudioHandler extends BaseAudioHandler {
       if (state == ProcessingState.idle || state == ProcessingState.completed) {
         _mediaItemGeneration++;
         mediaItem.add(null);
+      }
+      // At the end of the queue just_audio stays "playing", so every play
+      // button kept showing Pause. Pause instead; play() replays the song.
+      if (state == ProcessingState.completed && player.playing) {
+        unawaited(player.pause());
       }
     });      // Track shuffle history and correct auto-advance in virtual orders.
       player.currentIndexStream.listen((index) {
@@ -1027,7 +1035,28 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   // Playback controls (override for audio_service media buttons)
 
   @override
-  Future<void> play() => player.play();
+  Future<void> play() async {
+    // The queue ran out: the player is parked at the end of the last song.
+    // just_audio's play() would just sit there, so start that song again.
+    if (player.processingState == ProcessingState.completed) {
+      await _replayFinishedSong();
+    }
+    await player.play();
+  }
+
+  Future<void> _replayFinishedSong() async {
+    final index = player.currentIndex;
+    try {
+      await player.seek(Duration.zero, index: index);
+    } catch (e) {
+      _reportPlayerError("Couldn't replay this track", e);
+      return;
+    }
+    // The completed state cleared the system media item; the index did not
+    // change, so the sequence listener won't publish it again.
+    final song = currentSong;
+    if (song != null) unawaited(_emitMediaItem(song));
+  }
 
   @override
   Future<void> pause() async {
@@ -1039,6 +1068,29 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   Future<void> stop() async {
     await _cancelCrossfade();
     await player.stop();
+  }
+
+  /// Stops playback and empties the queue so nothing from it can be played
+  /// again. Used when the library server is switched: the old queue points
+  /// at that server's streams and at downloads that were just deleted.
+  Future<void> clearQueue() async {
+    _recalcGeneration++;
+    _recalcDebounceTimer?.cancel();
+    _recalcDebounceTimer = null;
+    await stop();
+    _queue.load(const []);
+    _loadQueueSongs = [];
+    _lastKnownPhysicalIndex = null;
+    _shuffleHistory.clear();
+    _lastHistoryIndex = null;
+    _shuffleOrder = [];
+    _shufflePos = 0;
+    _physicalToVirtual = {};
+    _invalidateSnapshotCaches();
+    // Stopped, so this only edits just_audio's own copy of the sequence; the
+    // current song becomes null and the mini player goes away.
+    await _playlistSource.clear();
+    _emitQueueSnapshot(immediate: true);
   }
 
   @override
@@ -2622,6 +2674,19 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     player.setVolume(vol);
   }
 
+  /// Mutes, or restores the volume from before the mute. When the volume
+  /// reached 0 another way (the slider), it restores the last muted-from
+  /// volume, full volume if there is none.
+  void toggleMute() {
+    if (_userVolume > 0) {
+      _volumeBeforeMute = _userVolume;
+      _userVolume = 0.0;
+    } else {
+      _userVolume = _volumeBeforeMute > 0 ? _volumeBeforeMute : 1.0;
+    }
+    player.setVolume(_userVolume);
+  }
+
   bool _handleMediaKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
 
@@ -2684,8 +2749,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
         _adjustVolume(0.05);
         return true;
       case LogicalKeyboardKey.keyM:
-        _userVolume = player.volume > 0 ? 0.0 : 1.0;
-        player.setVolume(_userVolume);
+        toggleMute();
         return true;
       case LogicalKeyboardKey.keyS:
         toggleShuffle();
