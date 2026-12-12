@@ -8,6 +8,8 @@
 // - Linux: M mutes and M again restores the volume from before, not 100 %.
 //
 // Run with scripts/test-linux.sh or scripts/test-android.sh (docs/testing.md).
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,8 +56,9 @@ void main() {
             of: find.byType(MiniPlayer),
             matching: find.byIcon(Icons.play_arrow_rounded)));
 
-    // One Play starts the song again from the top.
-    await h.play();
+    // One Play starts the song again from the top. Not awaited: just_audio's
+    // play() completes only when playback stops again.
+    unawaited(h.play());
     await pumpUntilTrue(
         tester,
         () =>

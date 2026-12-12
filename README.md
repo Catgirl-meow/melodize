@@ -18,7 +18,8 @@ shuffle with automatic crossfades, and Deezer-powered discovery, in a Material 3
   selection or the queue; they stay playable offline.
 - Offline downloads: single songs, whole albums, or automatic (when played, or the whole library).
 - Synced lyrics from LRCLIB that follow the song, with plain-text fallbacks.
-- Queue: drag to reorder, play next, add to queue, swipe to remove, in every shuffle mode.
+- Queue: play next, add to queue and remove songs in every shuffle mode (swipe to remove in
+  normal order).
 - Shuffle and **smart shuffle**, which orders the upcoming songs like a DJ set (tempo, key,
   energy, genre) and crossfades each pair automatically.
 - Discovery from Deezer: recommendations that learn from your likes, plays, skips and
