@@ -19,7 +19,6 @@ import '../library/album_detail_screen.dart';
 import '../library/artist_detail_screen.dart';
 import '../../shared/theme/motion.dart';
 
-
 // Search filters are local UI state: the query remains shared so the tab keeps
 // its query when IndexedStack switches screens.
 enum _SearchFilter { all, library, songs, albums, artists, deezer }
@@ -257,110 +256,128 @@ class _SearchResults extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Deezer is its own service: its filter neither waits for the library
+    // server nor fails with it (a Navidrome 503 used to block it).
+    if (filter == _SearchFilter.deezer) {
+      return _results(context, SearchResults.empty());
+    }
     return resultsAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
+      // "All" still shows Deezer's results when only the library failed.
       error: (e, _) =>
-          _SearchError(query: query, error: e, onRetry: onRetry),
-      data: (results) {
-        final showLibrary = filter != _SearchFilter.deezer;
-        final showDeezer = filter == _SearchFilter.deezer ||
-            (filter == _SearchFilter.all && isOnline);
-        final showSongs = showLibrary &&
-            (filter == _SearchFilter.all ||
-                filter == _SearchFilter.library ||
-                filter == _SearchFilter.songs);
-        final showArtists = showLibrary &&
-            (filter == _SearchFilter.all ||
-                filter == _SearchFilter.library ||
-                filter == _SearchFilter.artists);
-        final showAlbums = showLibrary &&
-            (filter == _SearchFilter.all ||
-                filter == _SearchFilter.library ||
-                filter == _SearchFilter.albums);
-        final deezerTracks =
-            deezerAsync.valueOrNull ?? const <RecommendedTrack>[];
-        final hasVisibleLibrary = (showSongs && results.songs.isNotEmpty) ||
-            (showArtists && results.artists.isNotEmpty) ||
-            (showAlbums && results.albums.isNotEmpty);
-        final deezerLoading = deezerAsync.isLoading;
-        final deezerError = deezerAsync.hasError;
-        final hasVisibleResult =
-            hasVisibleLibrary || (showDeezer && deezerTracks.isNotEmpty);
+          _results(context, SearchResults.empty(), libraryError: e),
+      data: (results) => _results(context, results),
+    );
+  }
 
-        if (!hasVisibleResult &&
-            (filter == _SearchFilter.deezer || !hasVisibleLibrary) &&
-            deezerLoading) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (!hasVisibleResult &&
-            !deezerLoading &&
-            (!showDeezer || !deezerError)) {
-          return _NoResults(query: query, fromCache: results.fromCache);
-        }
-        if (!hasVisibleResult && showDeezer && deezerError) {
-          return _SearchError(
-              query: query, error: deezerAsync.error, onRetry: onRetry);
-        }
+  Widget _results(BuildContext context, SearchResults results,
+      {Object? libraryError}) {
+    final showLibrary = filter != _SearchFilter.deezer;
+    final showDeezer = filter == _SearchFilter.deezer ||
+        (filter == _SearchFilter.all && isOnline);
+    final showSongs = showLibrary &&
+        (filter == _SearchFilter.all ||
+            filter == _SearchFilter.library ||
+            filter == _SearchFilter.songs);
+    final showArtists = showLibrary &&
+        (filter == _SearchFilter.all ||
+            filter == _SearchFilter.library ||
+            filter == _SearchFilter.artists);
+    final showAlbums = showLibrary &&
+        (filter == _SearchFilter.all ||
+            filter == _SearchFilter.library ||
+            filter == _SearchFilter.albums);
+    final deezerTracks = deezerAsync.valueOrNull ?? const <RecommendedTrack>[];
+    final hasVisibleLibrary = (showSongs && results.songs.isNotEmpty) ||
+        (showArtists && results.artists.isNotEmpty) ||
+        (showAlbums && results.albums.isNotEmpty);
+    final deezerLoading = deezerAsync.isLoading;
+    final deezerError = deezerAsync.hasError;
+    final hasVisibleResult =
+        hasVisibleLibrary || (showDeezer && deezerTracks.isNotEmpty);
 
-        final sections = <Widget>[];
-        if (results.fromCache && showLibrary) {
-          sections.add(_CachedResultsNote(isOnline: isOnline));
-        }
-        if (showSongs && results.songs.isNotEmpty) {
-          sections.add(_AnimatedSection(
-            label: 'Songs',
-            count: results.songs.length,
-            child: _SongResults(songs: results.songs),
-          ));
-        }
-        if (showArtists && results.artists.isNotEmpty) {
-          sections.add(_AnimatedSection(
-            label: 'Artists',
-            count: results.artists.length,
-            child: _ArtistResults(artists: results.artists),
-          ));
-        }
-        if (showAlbums && results.albums.isNotEmpty) {
-          sections.add(_AnimatedSection(
-            label: 'Albums',
-            count: results.albums.length,
-            child: _AlbumResults(albums: results.albums),
-          ));
-        }
-        if (showDeezer && deezerTracks.isNotEmpty) {
-          sections.add(_AnimatedSection(
-            label: 'From Deezer',
-            count: deezerTracks.length,
-            child: _DeezerResults(tracks: deezerTracks),
-          ));
-        }
-        if (showDeezer && deezerLoading) {
-          sections.add(const Padding(
-            padding: EdgeInsets.symmetric(vertical: 16),
-            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-          ));
-        }
-        if (showDeezer && deezerError && hasVisibleLibrary) {
-          sections.add(_PartialError(
-            message: 'Deezer results are unavailable '
-                '(${describeError(deezerAsync.error!)}). '
-                'Library results are still shown.',
-          ));
-        }
+    if (!hasVisibleResult &&
+        (filter == _SearchFilter.deezer || !hasVisibleLibrary) &&
+        showDeezer &&
+        deezerLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (!hasVisibleResult && libraryError != null) {
+      return _SearchError(query: query, error: libraryError, onRetry: onRetry);
+    }
+    // Past the spinner above, a shown Deezer search is no longer loading.
+    if (!hasVisibleResult && (!showDeezer || !deezerError)) {
+      return _NoResults(query: query, fromCache: results.fromCache);
+    }
+    if (!hasVisibleResult && showDeezer && deezerError) {
+      return _SearchError(
+          query: query, error: deezerAsync.error, onRetry: onRetry);
+    }
 
-        return Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 960),
-            child: ListView(
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: EdgeInsets.only(
-                  bottom: MediaQuery.paddingOf(context).bottom + 24),
-              children: sections,
-            ),
-          ),
-        );
-      },
+    final sections = <Widget>[];
+    if (libraryError != null) {
+      sections.add(_PartialError(
+        message: 'Library results are unavailable '
+            '(${describeError(libraryError)}). '
+            'Deezer results are still shown.',
+      ));
+    }
+    if (results.fromCache && showLibrary) {
+      sections.add(_CachedResultsNote(isOnline: isOnline));
+    }
+    if (showSongs && results.songs.isNotEmpty) {
+      sections.add(_AnimatedSection(
+        label: 'Songs',
+        count: results.songs.length,
+        child: _SongResults(songs: results.songs),
+      ));
+    }
+    if (showArtists && results.artists.isNotEmpty) {
+      sections.add(_AnimatedSection(
+        label: 'Artists',
+        count: results.artists.length,
+        child: _ArtistResults(artists: results.artists),
+      ));
+    }
+    if (showAlbums && results.albums.isNotEmpty) {
+      sections.add(_AnimatedSection(
+        label: 'Albums',
+        count: results.albums.length,
+        child: _AlbumResults(albums: results.albums),
+      ));
+    }
+    if (showDeezer && deezerTracks.isNotEmpty) {
+      sections.add(_AnimatedSection(
+        label: 'From Deezer',
+        count: deezerTracks.length,
+        child: _DeezerResults(tracks: deezerTracks),
+      ));
+    }
+    if (showDeezer && deezerLoading) {
+      sections.add(const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      ));
+    }
+    if (showDeezer && deezerError && hasVisibleLibrary) {
+      sections.add(_PartialError(
+        message: 'Deezer results are unavailable '
+            '(${describeError(deezerAsync.error!)}). '
+            'Library results are still shown.',
+      ));
+    }
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 960),
+        child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.only(
+              bottom: MediaQuery.paddingOf(context).bottom + 24),
+          children: sections,
+        ),
+      ),
     );
   }
 }
