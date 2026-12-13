@@ -236,6 +236,30 @@ def _sine(path, seconds, freq=440.0, sr=44100):
     sf.write(path, 0.3 * np.sin(2 * np.pi * freq * t), sr)
 
 
+class DecodeTest(unittest.TestCase):
+    def test_m4a_is_analysed(self):
+        # libsndfile has no AAC and librosa 1.x no audioread fallback: the
+        # companion decodes such files with ffmpeg.
+        import shutil
+        import subprocess
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg not installed")
+        with tempfile.TemporaryDirectory() as d:
+            wav, m4a = os.path.join(d, "a.wav"), os.path.join(d, "a.m4a")
+            sr = 44100
+            t = np.arange(sr * 12) / sr
+            # A 2 Hz pulse: something for the beat tracker to find.
+            sf.write(wav, 0.3 * np.sin(2 * np.pi * 440 * t) * (np.sin(2 * np.pi * 2 * t) > 0), sr)
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-c:a", "aac", m4a], check=True)
+            result = audio_analysis.analyze_song(m4a)
+            self.assertIsNotNone(result)
+            self.assertIsNotNone(result["bpm"])
+            self.assertAlmostEqual(result["duration"], 12, delta=0.5)
+            y, sr_out = audio_analysis._load_tail(m4a, 3.0)
+            self.assertEqual(sr_out, 44100)
+            self.assertAlmostEqual(len(y) / sr_out, 3.0, delta=0.2)
+
+
 class TransitionTest(unittest.TestCase):
     def test_generate_transition_returns_wav(self):
         try:

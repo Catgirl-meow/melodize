@@ -6,6 +6,8 @@ Requires: librosa, numpy, soundfile, pyrubberband
 
 import logging
 import os
+import shutil
+import subprocess
 import threading
 import time
 from concurrent.futures import TimeoutError
@@ -130,18 +132,65 @@ def analyze_song(file_path: str) -> Optional[dict]:
         return None
 
 
+def _ffmpeg_decode(file_path: str, sr: int, offset: float = 0.0,
+                   duration: Optional[float] = None) -> np.ndarray:
+    """Decode with ffmpeg to mono float32 at *sr* Hz."""
+    cmd = ["ffmpeg", "-v", "error", "-nostdin"]
+    if offset > 0:
+        cmd += ["-ss", f"{offset:.3f}"]
+    cmd += ["-i", file_path]
+    if duration is not None:
+        cmd += ["-t", f"{duration:.3f}"]
+    cmd += ["-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
+    out = subprocess.run(cmd, capture_output=True, timeout=ANALYSIS_TIMEOUT,
+                         check=True).stdout
+    return np.frombuffer(out, dtype=np.float32).copy()
+
+
+def _load_audio(file_path: str, sr: int, offset: float = 0.0,
+                duration: Optional[float] = None):
+    """Mono audio at *sr* Hz: librosa, or ffmpeg for what it can't open.
+
+    librosa reads through libsndfile, which has no M4A/AAC (and older builds
+    no MP3/Opus). librosa 1.0 dropped its audioread fallback, so those files
+    failed with "Format not recognised" and were never analysed.
+    """
+    import librosa
+
+    try:
+        return librosa.load(file_path, sr=sr, mono=True, offset=offset,
+                            duration=duration, res_type=_RESAMPLER)
+    except Exception as e:
+        if shutil.which("ffmpeg") is None:
+            raise
+        log.info("librosa can't read %s (%s); decoding with ffmpeg",
+                 os.path.basename(file_path), e)
+        return _ffmpeg_decode(file_path, sr, offset, duration), sr
+
+
+def _total_duration(file_path: str) -> float:
+    """Length in seconds, without decoding the file where possible."""
+    try:
+        info = sf.info(file_path)
+        return info.frames / info.samplerate
+    except Exception:
+        pass
+    if shutil.which("ffprobe"):
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", file_path],
+            capture_output=True, text=True, timeout=30, check=True).stdout
+        return float(out.strip())
+    import librosa
+    return float(librosa.get_duration(path=file_path))
+
+
 def _load_with_timeout(file_path: str, sr: int = 22050, max_sec: int = 180):
     """
     Load audio with a practical cap — librosa loads the whole file into memory,
     which can be huge for FLAC/ WAV.  We limit to `max_sec` seconds at `sr` Hz.
     """
-    import librosa
-
-    # librosa.load accepts a duration kwarg that reads only the first N seconds
-    y, sr_out = librosa.load(
-        file_path, sr=sr, mono=True, duration=max_sec, res_type=_RESAMPLER
-    )
-    return y, sr_out
+    return _load_audio(file_path, sr, duration=max_sec)
 
 
 # ---------------------------------------------------------------------------
@@ -444,23 +493,13 @@ def _load_tail(file_path: str, duration: float, sr: int = 44100,
     seconds, then the silence is trimmed so the caller gets clean audio for
     crossfading.
     """
-    import librosa
-
     try:
-        try:
-            info = sf.info(file_path)
-            total = info.frames / info.samplerate
-        except Exception:
-            # libsndfile can't open every container (m4a/AAC, older builds
-            # without MP3/Opus); librosa falls back to audioread for those.
-            total = float(librosa.get_duration(path=file_path))
+        total = _total_duration(file_path)
         # Load extra so we can discard the silent tail
         load_len = min(duration + tail_silence, total)
         offset = max(0, total - load_len)
-        y, sr_out = librosa.load(
-            file_path, sr=sr, mono=True, offset=offset, duration=load_len,
-            res_type=_RESAMPLER,
-        )
+        y, sr_out = _load_audio(file_path, sr, offset=offset,
+                                duration=load_len)
         # Chop the trailing silence off the end
         if tail_silence > 0 and y is not None and len(y) > 0:
             trim = int(tail_silence * sr_out)
@@ -481,14 +520,8 @@ def _fit_segment(signal: np.ndarray, length: int) -> np.ndarray:
 
 def _load_head(file_path: str, duration: float, sr: int = 44100):
     """Load the first `duration` seconds of a file."""
-    import librosa
-
     try:
-        y, sr_out = librosa.load(
-            file_path, sr=sr, mono=True, duration=duration,
-            res_type=_RESAMPLER,
-        )
-        return y, sr_out
+        return _load_audio(file_path, sr, duration=duration)
     except Exception as e:
         log.warning("Failed to load head of %s: %s", file_path, e)
         return None, sr
