@@ -26,9 +26,11 @@ class CompanionClient {
   /// `/health` is public, so it alone would report a wrong key as healthy
   /// and enable delete-from-server. The key is checked by asking for the
   /// status of a job that cannot exist: every companion version answers 404
-  /// "job not found" past its key check and 403 before it. Redirects are not
-  /// followed, so a misconfigured URL doesn't look healthy and the key isn't
-  /// sent on to another host.
+  /// past its key check and 403 before it. Only the status code is used: a
+  /// reverse proxy or WAF (BunkerWeb, for one) may replace error bodies with
+  /// its own page but keeps the status. Redirects are not followed, so a
+  /// misconfigured URL doesn't look healthy and the key isn't sent on to
+  /// another host.
   Future<bool> checkHealth() async {
     final options = Options(
       followRedirects: false,
@@ -41,12 +43,9 @@ class CompanionClient {
           !(data is Map && data['status'] == 'ok')) {
         return false;
       }
-      final probe =
-          await _dio.get('/api/songs/download/melodize-key-check', options: options);
-      final body = probe.data;
-      return probe.statusCode == 404 &&
-          body is Map &&
-          body['error'] == 'job not found';
+      final probe = await _dio.get('/api/songs/download/melodize-key-check',
+          options: options);
+      return probe.statusCode == 404;
     } catch (_) {
       return false;
     }
