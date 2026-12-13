@@ -1027,7 +1027,7 @@ def main():
     # companion, so the plain-HTTP port isn't reachable from the network.
     bind = cfg.get("bind", "0.0.0.0")
     srv = _Server((bind, port), _Handler, cfg)
-    log.info(f"melodize-companion v1.3 — listening on {bind}:{port}")
+    log.info(f"melodize-companion v{VERSION} — listening on {bind}:{port}")
     log.info(f"  music_dir:     {cfg['music_dir']}")
     log.info(f"  navidrome_db:  {cfg['navidrome_db']}")
     try:
