@@ -22,6 +22,12 @@ log = logging.getLogger("melodize-companion.audio")
 ANALYSIS_TIMEOUT = 60  # seconds per song
 
 
+# soxr ships with librosa (>= 0.10). "kaiser_fast" needed the separate resampy
+# package, which the install guide never listed, so every load failed on a
+# fresh install and no song got analysed.
+_RESAMPLER = "soxr_qq"
+
+
 def analyze_song(file_path: str) -> Optional[dict]:
     """
     Analyze a single audio file for BPM, key, energy, and spectral features.
@@ -133,7 +139,7 @@ def _load_with_timeout(file_path: str, sr: int = 22050, max_sec: int = 180):
 
     # librosa.load accepts a duration kwarg that reads only the first N seconds
     y, sr_out = librosa.load(
-        file_path, sr=sr, mono=True, duration=max_sec, res_type="kaiser_fast"
+        file_path, sr=sr, mono=True, duration=max_sec, res_type=_RESAMPLER
     )
     return y, sr_out
 
@@ -453,7 +459,7 @@ def _load_tail(file_path: str, duration: float, sr: int = 44100,
         offset = max(0, total - load_len)
         y, sr_out = librosa.load(
             file_path, sr=sr, mono=True, offset=offset, duration=load_len,
-            res_type="kaiser_fast",
+            res_type=_RESAMPLER,
         )
         # Chop the trailing silence off the end
         if tail_silence > 0 and y is not None and len(y) > 0:
@@ -480,7 +486,7 @@ def _load_head(file_path: str, duration: float, sr: int = 44100):
     try:
         y, sr_out = librosa.load(
             file_path, sr=sr, mono=True, duration=duration,
-            res_type="kaiser_fast",
+            res_type=_RESAMPLER,
         )
         return y, sr_out
     except Exception as e:
@@ -527,6 +533,24 @@ class AnalysisJobManager:
             "songs": song_ids,
             }
         return job_id
+
+    def join_or_create(self, job_id: str, songs: list[dict],
+                       stale_ids: set) -> tuple[str, bool]:
+        """Return (id, created): a running job that already covers every
+        stale song, or a new job *job_id*.
+
+        The app asks again whenever its library list reloads, while the job
+        it started may still be running; each request used to queue another
+        job that analysed the same songs once more.
+        """
+        with self._lock:
+            for jid, job in self._jobs.items():
+                if (job.get("status") in ("queued", "in_progress")
+                        and stale_ids <= job.get("stale_ids", set())):
+                    return jid, False
+        self.create_job(job_id, songs)
+        self.update_job(job_id, stale_ids=set(stale_ids))
+        return job_id, True
 
     def get_job(self, job_id: str) -> Optional[dict]:
         """Return a snapshot of the job (safe to serialise while it runs)."""

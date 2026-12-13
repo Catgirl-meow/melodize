@@ -100,6 +100,21 @@ void main() {
     await tapVisible(tester, find.text('Queue'));
     await pumpUntil(tester, find.text('Up Next'));
     expect(find.text('Vorb 2'), findsWidgets);
+
+    // Tapping a song further down jumps to it. The songs in between never
+    // played: they are listed as Skipped, not Played.
+    final before = h.queueSnapshot;
+    final target = before.songs.length - 1;
+    final between = {
+      for (var i = before.currentIndex + 1; i < target; i++)
+        before.songs[i].id,
+    };
+    expect(between, isNotEmpty);
+    await tapVisible(tester, find.text('Vorb 2').last);
+    await pumpUntilTrue(tester, () => h.currentSong?.title == 'Vorb 2',
+        reason: 'jump to Vorb 2');
+    expect(h.queueSnapshot.skippedIds, between);
+    await pumpUntil(tester, find.text('Skipped'));
     await goBack(tester);
 
     // Sleep timer: set 15 minutes, then cancel it.

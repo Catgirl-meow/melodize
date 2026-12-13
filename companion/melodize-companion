@@ -4,7 +4,8 @@ melodize-companion  —  Navidrome file-management sidecar for Melodize.
 
 Endpoints
 ---------
-GET  /health                   liveness probe
+GET  /health                   liveness probe (public; reports the version)
+GET  /api/key-check            200 when the API key is right
 DELETE /api/songs/{id}         delete a song from disk by Navidrome ID
 POST /api/songs/download       download a song from a URL (requires yt-dlp)
 GET  /api/songs/download/{id}  check download job status
@@ -61,6 +62,7 @@ MAX_PENDING_DOWNLOADS = 50
 MAX_CONNECTIONS = 64
 
 MAX_BODY_BYTES = 1 << 20
+VERSION = "1.4.0"
 MAX_BATCH_SONG_IDS = 20000
 _SQLITE_CHUNK = 500
 
@@ -508,7 +510,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _do_get(self):
         p = self.path.split("?")[0]
         if p == "/health":
-            self._send(200, {"status": "ok", "version": "1.3.0"})
+            self._send(200, {"status": "ok", "version": VERSION})
+            return
+
+        # Key check for the app: 200 only past the key check. The app used
+        # to probe a missing job and take any 404 as "key accepted", so a
+        # proxy answering 404 for unrouted /api/ paths looked connected.
+        if p == "/api/key-check":
+            if not self._auth():
+                return
+            self._send(200, {"status": "ok", "version": VERSION})
             return
 
         # Download job status
@@ -550,7 +561,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self._send(404, {"error": "analysis job not found"})
             else:
                 # Strip internal song list from response
-                resp = {k: v for k, v in job.items() if k != "songs"}
+                resp = {k: v for k, v in job.items()
+                        if k not in ("songs", "stale_ids")}
                 self._send(200, resp)
             return
 
@@ -760,10 +772,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             })
             return
 
-        job_id = f"ana_{secrets.token_urlsafe(8)}"
         analysis_jobs.prune(JOB_TTL_SECONDS)
         # Store full song list for progress tracking
-        analysis_jobs.create_job(job_id, songs_to_check)
+        job_id, created = analysis_jobs.join_or_create(
+            f"ana_{secrets.token_urlsafe(8)}", songs_to_check,
+            {s["song_id"] for s in stale})
+        if not created:
+            job = analysis_jobs.get_job(job_id) or {}
+            self._send(202, {k: v for k, v in job.items()
+                             if k not in ("songs", "stale_ids", "results")})
+            return
         analysis_jobs.update_job(job_id, status="in_progress", skipped=skipped)
 
         # Run analysis in background via the server's thread pool

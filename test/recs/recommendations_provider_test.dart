@@ -95,6 +95,22 @@ void main() {
         isA<RecsEmptyNoHistory>());
   });
 
+  test('the first plays fill the empty state without a restart', () async {
+    final c = await container(FakeDeezer());
+    final sub = c.listen(recommendationsProvider, (_, __) {});
+    addTearDown(sub.close);
+    expect(await c.read(recommendationsProvider.future),
+        isA<RecsEmptyNoHistory>());
+    await play('Kaito Ren', 'Tokyo Rain');
+    // Wait out the debounce, then the re-run.
+    RecommendationsState? state;
+    for (var i = 0; i < 50 && state is! RecsReady; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      state = c.read(recommendationsProvider).valueOrNull;
+    }
+    expect(state, isA<RecsReady>());
+  });
+
   test('a list with a reason per card, counted as shown', () async {
     await play('Kaito Ren', 'Tokyo Rain');
     await play('Orbit Theory', 'Small Hours');

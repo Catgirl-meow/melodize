@@ -16,12 +16,15 @@ Navidrome's database and writes to its music folder).
 ## Install
 
 ```sh
-# 1. The script
-curl -fsSL https://raw.githubusercontent.com/Catgirl-meow/melodize/main/companion/melodize-companion \
-  -o /usr/local/bin/melodize-companion
+# 1. The script and its two modules (it imports them from its own folder)
+base=https://raw.githubusercontent.com/Catgirl-meow/melodize/main/companion
+for f in melodize-companion audio_analysis.py analysis_cache.py; do
+  curl -fsSL "$base/$f" -o "/usr/local/bin/$f"
+done
 chmod +x /usr/local/bin/melodize-companion
 
-# 2. Analysis (optional, but smart shuffle and DJ transitions need it)
+# 2. Python packages: numpy and soundfile are needed to start; librosa and
+#    pyrubberband for analysis and DJ transitions (smart shuffle needs them)
 python3 -m pip install librosa numpy soundfile pyrubberband
 
 # 3. Downloads (optional): deemix for Deezer, yt-dlp + ffmpeg for everything else
@@ -105,11 +108,12 @@ WantedBy=multi-user.target
 ```sh
 systemctl daemon-reload
 systemctl enable --now melodize-companion
-curl http://localhost:8765/health        # {"status": "ok", "version": "1.3.0"}
+curl http://localhost:8765/health        # {"status": "ok", "version": "1.4.0"}
 ```
 
-To update, download the script again and `systemctl restart melodize-companion`. The analysis
-cache survives updates.
+To update, download the three files again (step 1) and `systemctl restart melodize-companion`.
+The analysis cache survives updates; when a new version analyses more (1.4.0 added the beat grid
+and vocal sections), the app has older results redone in the background and uses them meanwhile.
 
 **Installed with an older version of this guide (as root, with a world-readable config)?** Tighten the config and
 move the service off root:
@@ -154,6 +158,7 @@ itself, with no `/companion`.
 
 ```nginx
 location = /health    { proxy_pass http://COMPANION_HOST:8765; }
+location = /api/key-check { proxy_pass http://COMPANION_HOST:8765; }
 location /api/songs   { proxy_pass http://COMPANION_HOST:8765; client_max_body_size 2m; }
 location /api/audio   { proxy_pass http://COMPANION_HOST:8765; proxy_read_timeout 600s; }
 location /            { proxy_pass http://NAVIDROME_HOST:4533; }
@@ -170,6 +175,7 @@ companion and picks up the results as they come in.
 | Symptom | Cause and fix |
 |---|---|
 | Won't start | `journalctl -u melodize-companion -n 50`. Usually a wrong `music_dir`/`navidrome_db`, port 8765 taken, or `/var/lib/melodize-companion` missing. |
+| Status stays red though `/health` answers | The app checks the key at `URL/api/key-check` and needs the companion's own `{"status": "ok"}`. Wrong key, or the proxy doesn't send `/api/key-check` to the companion (see the routing examples). |
 | Delete or download gives 405 | The URL's path prefix is wrong, so requests reach Navidrome. `curl URL/health` must return JSON, not HTML. |
 | "Song not found in database" | `navidrome_db` points to the wrong file, or the library in the app is stale (pull to refresh). |
 | Deleted song comes back | Navidrome hasn't rescanned yet; start a scan in Navidrome's web UI. |
@@ -185,13 +191,14 @@ All endpoints except `/health` need the `X-API-Key` header. Responses are JSON; 
 
 | Method and path | Purpose |
 |---|---|
-| `GET /health` | Liveness and version. |
+| `GET /health` | Liveness and version (no key needed). |
+| `GET /api/key-check` | 200 `{"status": "ok"}` when the key is right (1.4.0+). The app's connection check. |
 | `DELETE /api/songs/{id}` | Delete a song file by its Navidrome id. |
 | `POST /api/songs/download` | `{"url", "deezer_arl"?}` starts a download job (deemix for `deezer.com` URLs, yt-dlp otherwise); returns `job_id`. |
 | `GET /api/songs/download/{job_id}` | Job status: `queued`, `downloading`, `done` or `error`. |
-| `POST /api/audio/analyze-batch` | `{"song_ids"?}` analyzes the given songs, or all; returns `job_id`. |
+| `POST /api/audio/analyze-batch` | `{"song_ids"?}` analyzes the given songs, or all; returns `job_id` (a running job that covers them is reused), or `status: done` at once when nothing needs analysing. |
 | `GET /api/audio/analyze-batch/{job_id}` | Progress: `total`, `analyzed`, `skipped`, `failed`. |
-| `GET /api/audio/analysis[/{song_id}]` | Cached analysis: `bpm`, `key` (Camelot), `energy`, `spectral_centroid`, `duration`, `tail_silence`, `phrase_positions`, `data_version`. |
+| `GET /api/audio/analysis[/{song_id}]` | Cached analysis: `bpm`, `key` (Camelot), `energy`, `spectral_centroid`, `duration`, `tail_silence`, `phrase_positions`, `first_beat_offset`, `vocal_sections`, `data_version`; `stale: true` on results an older version made. |
 | `POST /api/audio/mix-transition` | `{"song_a_id", "song_b_id", "mix_duration"}` renders a transition; returns `job_id` and `quality`. |
 | `GET /api/audio/mix-transition/{job_id}` | Status; when done, the WAV's `url`. |
 | `GET /api/audio/transition/{file}.wav` | The rendered transition. |

@@ -14,7 +14,9 @@ from typing import Optional
 
 log = logging.getLogger("melodize-companion.cache")
 
-SCHEMA_VERSION = 3
+# 4: first_beat_offset and vocal_sections are stored (they were computed but
+#    dropped, so beat-aligned starts and vocal-aware fades never had data).
+SCHEMA_VERSION = 4
 
 _CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS analysis_cache (
@@ -30,11 +32,62 @@ CREATE TABLE IF NOT EXISTS analysis_cache (
     tail_silence REAL DEFAULT 0,
     data_version INTEGER DEFAULT 1,
     phrase_positions TEXT,
+    first_beat_offset REAL,
+    vocal_sections TEXT,
     analyzed_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_analysis_file_path ON analysis_cache(file_path);
 """
+
+# Named columns everywhere: databases migrated with ALTER TABLE have a
+# different physical column order than freshly created ones.
+_RESULT_COLS = (
+    "song_id, bpm, camelot_key, energy, spectral_centroid, duration, "
+    "tail_silence, data_version, phrase_positions, first_beat_offset, "
+    "vocal_sections"
+)
+_ALL_COLS = ("song_id", "file_path", "file_mtime", "file_size", "bpm",
+             "camelot_key", "energy", "spectral_centroid", "duration",
+             "tail_silence", "data_version", "phrase_positions",
+             "first_beat_offset", "vocal_sections", "analyzed_at")
+
+
+def _json_list(raw) -> Optional[list]:
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return value if isinstance(value, list) else None
+
+
+def _result_from_row(row) -> dict:
+    """The API shape of one analysis row selected with _RESULT_COLS."""
+    result = {
+        "song_id": row[0],
+        "bpm": row[1],
+        "key": row[2],
+        "energy": row[3],
+        "spectral_centroid": row[4],
+        "duration": row[5],
+        "tail_silence": row[6] if row[6] is not None else 0.0,
+        "data_version": row[7],
+    }
+    if (row[7] or 0) < SCHEMA_VERSION:
+        # Made by an older analysis: still usable, but the app should ask
+        # for it again to get the fields added since.
+        result["stale"] = True
+    phrases = _json_list(row[8])
+    if phrases is not None:
+        result["phrase_positions"] = phrases
+    if row[9] is not None:
+        result["first_beat_offset"] = row[9]
+    vocals = _json_list(row[10])
+    if vocals is not None:
+        result["vocal_sections"] = vocals
+    return result
 
 
 class AnalysisCache:
@@ -52,10 +105,12 @@ class AnalysisCache:
         conn = self._conn()
         try:
             conn.executescript(_CREATE_SQL)
-            # Migration: add tail_silence column for schema v1→v2.
+            # Columns added after the first release.
             for ddl in (
                 "ALTER TABLE analysis_cache ADD COLUMN tail_silence REAL DEFAULT 0",
                 "ALTER TABLE analysis_cache ADD COLUMN phrase_positions TEXT",
+                "ALTER TABLE analysis_cache ADD COLUMN first_beat_offset REAL",
+                "ALTER TABLE analysis_cache ADD COLUMN vocal_sections TEXT",
             ):
                 try:
                     conn.execute(ddl)
@@ -69,73 +124,39 @@ class AnalysisCache:
         """Return cached analysis for a song, or None."""
         conn = self._conn()
         try:
-            # Name the columns: databases migrated with ALTER TABLE have a
-            # different physical column order than freshly created ones, so
-            # `SELECT *` + positional indexes returned the wrong fields.
-            cur = conn.execute(
-                "SELECT song_id, file_path, file_mtime, file_size, bpm, "
-                "camelot_key, energy, spectral_centroid, duration, "
-                "tail_silence, data_version, analyzed_at, phrase_positions "
-                "FROM analysis_cache WHERE song_id = ?", (song_id,)
-            )
-            row = cur.fetchone()
+            row = conn.execute(
+                f"SELECT {_RESULT_COLS}, file_path, file_mtime, file_size, "
+                "analyzed_at FROM analysis_cache WHERE song_id = ?",
+                (song_id,),
+            ).fetchone()
             if row is None:
                 return None
-            result = {
-                "song_id": row[0],
-                "file_path": row[1],
-                "file_mtime": row[2],
-                "file_size": row[3],
-                "bpm": row[4],
-                "key": row[5],
-                "energy": row[6],
-                "spectral_centroid": row[7],
-                "duration": row[8],
-                "tail_silence": row[9] if row[9] is not None else 0.0,
-                "data_version": row[10],
-                "analyzed_at": row[11],
-            }
-            if row[12] is not None:
-                try:
-                    result["phrase_positions"] = json.loads(row[12])
-                except (json.JSONDecodeError, TypeError):
-                    pass
+            result = _result_from_row(row)
+            result.update({
+                "file_path": row[11],
+                "file_mtime": row[12],
+                "file_size": row[13],
+                "analyzed_at": row[14],
+            })
             return result
-        finally:
-            conn.close()
-
-    def needs_update(self, file_path: str, mtime: float, size: int) -> bool:
-        """Check if a file needs (re-)analysis based on mtime/size."""
-        conn = self._conn()
-        try:
-            cur = conn.execute(
-                "SELECT file_mtime, file_size, data_version FROM analysis_cache "
-                "WHERE file_path = ?",
-                (file_path,),
-            )
-            row = cur.fetchone()
-            if row is None:
-                return True
-            old_mtime, old_size, version = row
-            if version < SCHEMA_VERSION:
-                return True
-            return old_mtime != mtime or old_size != size
         finally:
             conn.close()
 
     def set(self, song_id: str, file_path: str, mtime: float, size: int,
             analysis: dict) -> None:
         """Store or update analysis results."""
+        phrases = analysis.get("phrase_positions")
+        vocals = analysis.get("vocal_sections")
         conn = self._conn()
-        phrase_json = json.dumps(analysis.get("phrase_positions")) \
-            if analysis.get("phrase_positions") else None
         try:
             conn.execute(
                 """INSERT OR REPLACE INTO analysis_cache
                    (song_id, file_path, file_mtime, file_size,
                     bpm, camelot_key, energy, spectral_centroid, duration,
-                    tail_silence, data_version, analyzed_at, phrase_positions)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)""",
+                    tail_silence, data_version, analyzed_at, phrase_positions,
+                    first_beat_offset, vocal_sections)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'),
+                           ?, ?, ?)""",
                 (
                     song_id,
                     file_path,
@@ -148,7 +169,9 @@ class AnalysisCache:
                     analysis.get("duration"),
                     analysis.get("tail_silence", 0.0),
                     SCHEMA_VERSION,
-                    phrase_json,
+                    json.dumps(phrases) if phrases else None,
+                    analysis.get("first_beat_offset"),
+                    json.dumps(vocals) if vocals is not None else None,
                 ),
             )
             conn.commit()
@@ -159,55 +182,61 @@ class AnalysisCache:
         """
         Given a list of {song_id, file_path, mtime, size}, return only
         the ones that need (re-)analysis.
+
+        Results are served by song ID, so freshness is decided by song ID
+        too. A song whose file is cached, unchanged and current under another
+        ID (Navidrome gave the file a new ID after a rescan or a library move)
+        is copied to its new ID here instead of being analysed again. Matching
+        by path alone, as before, reported those songs as done while the app,
+        which asks by ID, never received their analysis.
         """
-        # One query for the whole library instead of a new connection and
-        # query per song (that was O(n) connections for every batch request).
+        # One query for the whole table instead of a connection per song.
         conn = self._conn()
         try:
-            known = {
-                row[0]: row[1:]
-                for row in conn.execute(
-                    "SELECT file_path, file_mtime, file_size, data_version "
-                    "FROM analysis_cache"
+            by_id = {}
+            by_path = {}
+            for row in conn.execute(
+                    f"SELECT {', '.join(_ALL_COLS)} FROM analysis_cache"):
+                by_id[row[0]] = row
+                by_path.setdefault(row[1], row)
+
+            def fresh(row, s) -> bool:
+                return ((row[10] or 0) >= SCHEMA_VERSION
+                        and row[2] == s["mtime"] and row[3] == s["size"])
+
+            stale = []
+            adopted = []
+            for s in songs:
+                row = by_id.get(s["song_id"])
+                if row is not None and row[1] == s["file_path"] and fresh(row, s):
+                    continue
+                donor = by_path.get(s["file_path"])
+                if donor is not None and fresh(donor, s):
+                    adopted.append((s["song_id"],) + tuple(donor[1:]))
+                    continue
+                stale.append(s)
+            if adopted:
+                conn.executemany(
+                    f"INSERT OR REPLACE INTO analysis_cache "
+                    f"({', '.join(_ALL_COLS)}) VALUES "
+                    f"({', '.join('?' for _ in _ALL_COLS)})",
+                    adopted,
                 )
-            }
+                conn.commit()
+                log.info("Re-keyed analysis of %d songs whose Navidrome ID "
+                         "changed", len(adopted))
         finally:
             conn.close()
-        stale = []
-        for s in songs:
-            row = known.get(s["file_path"])
-            if (row is None or (row[2] or 0) < SCHEMA_VERSION
-                    or row[0] != s["mtime"] or row[1] != s["size"]):
-                stale.append(s)
         return stale
 
     def get_all_results(self) -> list[dict]:
         """Return all cached results (for initial sync to Flutter)."""
         conn = self._conn()
         try:
-            cur = conn.execute(
-                "SELECT song_id, bpm, camelot_key, energy, spectral_centroid, "
-                "duration, tail_silence, data_version, phrase_positions "
-                "FROM analysis_cache"
-            )
-            results = []
-            for row in cur.fetchall():
-                result = {
-                    "song_id": row[0],
-                    "bpm": row[1],
-                    "key": row[2],
-                    "energy": row[3],
-                    "spectral_centroid": row[4],
-                    "duration": row[5],
-                    "tail_silence": row[6] if row[6] is not None else 0.0,
-                    "data_version": row[7],
-                }
-                if row[8] is not None:
-                    try:
-                        result["phrase_positions"] = json.loads(row[8])
-                    except (json.JSONDecodeError, TypeError):
-                        pass
-                results.append(result)
-            return results
+            return [
+                _result_from_row(row)
+                for row in conn.execute(
+                    f"SELECT {_RESULT_COLS} FROM analysis_cache")
+            ]
         finally:
             conn.close()

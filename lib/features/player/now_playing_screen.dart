@@ -58,7 +58,24 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
   final _sheetOpen = ValueNotifier<bool>(false);
 
   @override
+  void initState() {
+    super.initState();
+    widget.controller.addStatusListener(_onOpenStatus);
+  }
+
+  // The screen stays mounted while closed, so it used to reopen on the
+  // lyrics page it was left on, by then showing another song's lyrics
+  // (often still loading). It always opens on the player.
+  void _onOpenStatus(AnimationStatus status) {
+    if (status != AnimationStatus.dismissed) return;
+    if (_pageController.hasClients && _currentPage != 0) {
+      _pageController.jumpToPage(0);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller.removeStatusListener(_onOpenStatus);
     _pageController.dispose();
     _sleepCountdown?.cancel();
     _sleepNotifier.dispose();

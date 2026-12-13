@@ -26,8 +26,7 @@ class DiscographySection extends ConsumerStatefulWidget {
       {super.key, required this.albums, this.wide = false});
 
   @override
-  ConsumerState<DiscographySection> createState() =>
-      _DiscographySectionState();
+  ConsumerState<DiscographySection> createState() => _DiscographySectionState();
 }
 
 class _DiscographySectionState extends ConsumerState<DiscographySection> {
@@ -54,9 +53,8 @@ class _DiscographySectionState extends ConsumerState<DiscographySection> {
       menuChildren: [
         for (final s in DiscographySort.values)
           MenuItemButton(
-            leadingIcon: Icon(
-                s == _sort ? Icons.check_rounded : null,
-                size: 18),
+            leadingIcon:
+                Icon(s == _sort ? Icons.check_rounded : null, size: 18),
             onPressed: () => setState(() => _sort = s),
             child: Text(s.label),
           ),
@@ -123,66 +121,71 @@ class _Carousel extends StatelessWidget {
     return Container(
       height: 220,
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: CarouselView.weighted(
-        flexWeights: const [5, 3, 1],
-        itemSnapping: true,
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-        onTap: (i) => openAlbum(context, albums[i]),
-        children: [
-          for (final a in albums)
-            LayoutBuilder(
-              builder: (context, c) => Stack(
-                fit: StackFit.expand,
-                children: [
-                  CoverArtImage(
-                    coverArtId: a.coverArt,
-                    size: c.maxHeight,
-                    borderRadius: 0,
-                  ),
-                  // The label only fits on the large item.
-                  if (c.maxWidth > 150)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: 12,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: scheme.surface,
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(a.name,
+      // No desktop scrollbar: the covers fill the carousel's height, so it
+      // was drawn across them (Home's carousels hide it for the same reason).
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: CarouselView.weighted(
+          flexWeights: const [5, 3, 1],
+          itemSnapping: true,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+          onTap: (i) => openAlbum(context, albums[i]),
+          children: [
+            for (final a in albums)
+              LayoutBuilder(
+                builder: (context, c) => Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    CoverArtImage(
+                      coverArtId: a.coverArt,
+                      size: c.maxHeight,
+                      borderRadius: 0,
+                    ),
+                    // The label only fits on the large item.
+                    if (c.maxWidth > 150)
+                      Positioned(
+                        left: 12,
+                        right: 12,
+                        bottom: 12,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: scheme.surface,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(a.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleSmall
+                                      ?.copyWith(fontWeight: FontWeight.w700)),
+                              Text(
+                                '${releaseSubtitle(a)} · ${a.songCount} '
+                                '${a.songCount == 1 ? 'song' : 'songs'}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context)
                                     .textTheme
-                                    .titleSmall
-                                    ?.copyWith(fontWeight: FontWeight.w700)),
-                            Text(
-                              '${releaseSubtitle(a)} · ${a.songCount} '
-                              '${a.songCount == 1 ? 'song' : 'songs'}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodySmall
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ],
+                                    .bodySmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -210,8 +213,8 @@ class _Grid extends ConsumerWidget {
             for (final a in albums)
               SizedBox(
                 width: tileWidth,
-                height: AlbumGridTile.extent(context, tileWidth,
-                    detailLines: 1),
+                height:
+                    AlbumGridTile.extent(context, tileWidth, detailLines: 1),
                 child: GestureDetector(
                   onLongPress: () => showAlbumSheet(context, ref, a),
                   child: AlbumGridTile(
@@ -301,8 +304,8 @@ void showAlbumSheet(BuildContext context, WidgetRef ref, Album album) {
               children: [
                 Expanded(
                   child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 56)),
+                    style:
+                        FilledButton.styleFrom(minimumSize: const Size(0, 56)),
                     onPressed: () {
                       Navigator.pop(sheetContext);
                       playAlbum(context, ref, album);
@@ -314,8 +317,8 @@ void showAlbumSheet(BuildContext context, WidgetRef ref, Album album) {
                 const SizedBox(width: 8),
                 Expanded(
                   child: FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 56)),
+                    style:
+                        FilledButton.styleFrom(minimumSize: const Size(0, 56)),
                     onPressed: () {
                       Navigator.pop(sheetContext);
                       playAlbum(context, ref, album, shuffle: true);

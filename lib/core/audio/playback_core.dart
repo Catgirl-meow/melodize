@@ -33,12 +33,26 @@ class PlaybackQueueSnapshot {
   final PlaybackMode mode;
   final List<PlannedTransition> upcomingTransitions;
 
+  /// IDs of songs a tap further down the queue jumped over. They sit before
+  /// [currentIndex] like played songs but never played; the queue sheet
+  /// lists them as skipped.
+  final Set<String> skippedIds;
+
   const PlaybackQueueSnapshot({
     required this.songs,
     required this.currentIndex,
     required this.mode,
     this.upcomingTransitions = const [],
+    this.skippedIds = const {},
   });
+
+  PlaybackQueueSnapshot withSkipped(Set<String> ids) => PlaybackQueueSnapshot(
+        songs: songs,
+        currentIndex: currentIndex,
+        mode: mode,
+        upcomingTransitions: upcomingTransitions,
+        skippedIds: ids,
+      );
 
   factory PlaybackQueueSnapshot.empty() => const PlaybackQueueSnapshot(
         songs: [],
