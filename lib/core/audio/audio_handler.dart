@@ -15,6 +15,7 @@ import '../downloads/download_files.dart';
 import '../errors/app_errors.dart';
 import '../linux/linux_mpris.dart';
 import '../utils/platform_info.dart';
+import '../utils/text_focus.dart';
 import 'fixed_shuffle_order.dart';
 import 'playback_core.dart';
 import 'shuffle_mode.dart';
@@ -717,7 +718,47 @@ class MelodizeAudioHandler extends BaseAudioHandler {
   PlaybackMode _cachedNormalMode = PlaybackMode.normal;
   int _cachedNormalCompanionHash = 0;
 
+  // Songs jumped over by skipToIndex: see PlaybackQueueSnapshot.skippedIds.
+  final _jumpedOver = <String>{};
+  int _jumpedOverVersion = 0;
+  PlaybackQueueSnapshot? _skippedSnapshotBase;
+  PlaybackQueueSnapshot? _skippedSnapshot;
+  int _skippedSnapshotVersion = -1;
+
   PlaybackQueueSnapshot _snapshot() {
+    final base = _plainSnapshot();
+    if (_jumpedOver.isEmpty) return base;
+    // A skipped song that comes round again and plays is no longer skipped.
+    if (base.songs.isNotEmpty &&
+        _jumpedOver.remove(base.songs[base.currentIndex].id)) {
+      _jumpedOverVersion++;
+    }
+    if (_jumpedOver.isEmpty) return base;
+    // Cached like the plain snapshot, so position ticks don't rebuild the
+    // queue sheet.
+    if (!identical(_skippedSnapshotBase, base) ||
+        _skippedSnapshotVersion != _jumpedOverVersion) {
+      _skippedSnapshotBase = base;
+      _skippedSnapshotVersion = _jumpedOverVersion;
+      _skippedSnapshot = base.withSkipped(Set.unmodifiable(_jumpedOver));
+    }
+    return _skippedSnapshot!;
+  }
+
+  /// Records the songs between the current one and [target] (snapshot
+  /// indices) as jumped over, when [target] lies further down the queue.
+  void _noteJumpedOver(int target) {
+    final before = _snapshot();
+    if (target <= before.currentIndex + 1 || target >= before.songs.length) {
+      return;
+    }
+    for (var i = before.currentIndex + 1; i < target; i++) {
+      _jumpedOver.add(before.songs[i].id);
+    }
+    _jumpedOverVersion++;
+  }
+
+  PlaybackQueueSnapshot _plainSnapshot() {
     if (_shuffleOrder.isNotEmpty &&
         _shufflePos < _shuffleOrder.length) {
       // The order is replaced (rather than mutated) whenever its contents
@@ -853,6 +894,8 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     await _cancelCrossfade(resumeRendered: true);
     _shuffleHistory.clear();
     _lastHistoryIndex = null;
+    _jumpedOver.clear();
+    _jumpedOverVersion++;
     final idx = startIndex.clamp(0, songs.length - 1).toInt();
     // Keep the physical source in the caller's order. Shuffle and DJ order
     // are virtual playback orders layered over this stable source, so
@@ -1169,6 +1212,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     _loadQueueSongs = [];
     _lastKnownPhysicalIndex = null;
     _shuffleHistory.clear();
+    _jumpedOver.clear();
     _lastHistoryIndex = null;
     _shuffleOrder = [];
     _shufflePos = 0;
@@ -1284,6 +1328,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
 
   Future<void> skipToIndex(int index) async {
     await _cancelCrossfade();
+    _noteJumpedOver(index);
     _seekingVirtual = true;
     int physicalIndex = index;
     if (_shuffleOrder.isNotEmpty) {
@@ -2781,21 +2826,6 @@ class MelodizeAudioHandler extends BaseAudioHandler {
 
   // Desktop media key / keyboard shortcut handling via HardwareKeyboard.
 
-  bool _isTextFieldFocused() {
-    final focus = FocusManager.instance.primaryFocus;
-    if (focus == null) return false;
-    if (focus.context?.widget is EditableText) return true;
-    bool found = false;
-    focus.context?.visitAncestorElements((element) {
-      if (element.widget is EditableText) {
-        found = true;
-        return false;
-      }
-      return true;
-    });
-    return found;
-  }
-
   void _seekRelative(Duration delta) {
     final dur = player.duration;
     if (dur == null) return;
@@ -2854,7 +2884,7 @@ class MelodizeAudioHandler extends BaseAudioHandler {
     }
 
     // Vim-style shortcuts — skip when a text field has focus.
-    if (_isTextFieldFocused()) return false;
+    if (isTextInputFocused()) return false;
 
     final shift = HardwareKeyboard.instance.isShiftPressed;
     switch (event.logicalKey) {

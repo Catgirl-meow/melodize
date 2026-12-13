@@ -143,12 +143,19 @@ class AnalysisCacheTest(unittest.TestCase):
         cache = AnalysisCache(self.db)
         cache.set("s1", "/m/a.flac", 1.5, 100,
                   {"bpm": 128.0, "key": "8A", "energy": 0.3, "tail_silence": 1.2,
-                   "phrase_positions": [0.5, 8.0]})
+                   "phrase_positions": [0.5, 8.0], "first_beat_offset": 0.25,
+                   "vocal_sections": [{"start": 10.0, "end": 42.5}]})
         got = cache.get("s1")
+        self.assertEqual(got["first_beat_offset"], 0.25)
+        self.assertEqual(got["vocal_sections"], [{"start": 10.0, "end": 42.5}])
+        self.assertNotIn("stale", got)
+        [listed] = cache.get_all_results()
+        self.assertEqual(listed["first_beat_offset"], 0.25)
+        self.assertEqual(listed["vocal_sections"], [{"start": 10.0, "end": 42.5}])
         self.assertEqual(got["bpm"], 128.0)
         self.assertEqual(got["key"], "8A")
         self.assertEqual(got["tail_silence"], 1.2)
-        self.assertEqual(got["data_version"], 3)
+        self.assertEqual(got["data_version"], 4)
         self.assertEqual(got["phrase_positions"], [0.5, 8.0])
         self.assertRegex(got["analyzed_at"], r"^\d{4}-\d\d-\d\d")
 
@@ -169,8 +176,21 @@ class AnalysisCacheTest(unittest.TestCase):
         cache.set("s1", "/m/a.flac", 1.0, 1, {"bpm": 100.0, "tail_silence": 2.0})
         got = cache.get("s1")
         self.assertEqual(got["tail_silence"], 2.0)
-        self.assertEqual(got["data_version"], 3)
+        self.assertEqual(got["data_version"], 4)
         self.assertRegex(got["analyzed_at"], r"^\d{4}-")
+
+    def test_running_job_is_joined_not_duplicated(self):
+        from audio_analysis import AnalysisJobManager
+        jobs = AnalysisJobManager()
+        jid, created = jobs.join_or_create("a", [], {"s1", "s2"})
+        self.assertTrue(created)
+        jobs.update_job(jid, status="in_progress")
+        self.assertEqual(jobs.join_or_create("b", [], {"s1"}), ("a", False))
+        # Songs the running job doesn't cover get a job of their own.
+        self.assertEqual(jobs.join_or_create("c", [], {"s1", "s3"}), ("c", True))
+        jobs.update_job("a", status="done")
+        jobs.update_job("c", status="done")
+        self.assertEqual(jobs.join_or_create("d", [], {"s1"}), ("d", True))
 
     def test_get_all_stale(self):
         cache = AnalysisCache(self.db)
@@ -184,10 +204,60 @@ class AnalysisCacheTest(unittest.TestCase):
         stale = [s["song_id"] for s in cache.get_all_stale(songs)]
         self.assertEqual(stale, ["s2", "s3"])
 
+    def test_new_navidrome_id_for_an_unchanged_file_is_rekeyed(self):
+        # Navidrome gave the file a new ID: the analysis must be served under
+        # it (the app asks by ID) without analysing the file again.
+        cache = AnalysisCache(self.db)
+        cache.set("old", "/m/a", 1.0, 10, {"bpm": 120.0, "key": "8A"})
+        songs = [{"song_id": "new", "file_path": "/m/a", "mtime": 1.0, "size": 10}]
+        self.assertEqual(cache.get_all_stale(songs), [])
+        self.assertEqual(cache.get("new")["bpm"], 120.0)
+        self.assertEqual(cache.get("new")["key"], "8A")
+        # A changed file under a new ID is analysed, not copied.
+        songs = [{"song_id": "newer", "file_path": "/m/a", "mtime": 2.0, "size": 10}]
+        self.assertEqual([s["song_id"] for s in cache.get_all_stale(songs)], ["newer"])
+
+    def test_rows_from_an_older_schema_are_stale_but_served(self):
+        cache = AnalysisCache(self.db)
+        cache.set("s1", "/m/a", 1.0, 10, {"bpm": 100.0})
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE analysis_cache SET data_version = 3")
+        conn.commit()
+        conn.close()
+        [listed] = cache.get_all_results()
+        self.assertEqual(listed["bpm"], 100.0)
+        self.assertTrue(listed["stale"])
+        songs = [{"song_id": "s1", "file_path": "/m/a", "mtime": 1.0, "size": 10}]
+        self.assertEqual([s["song_id"] for s in cache.get_all_stale(songs)], ["s1"])
+
 
 def _sine(path, seconds, freq=440.0, sr=44100):
     t = np.arange(int(seconds * sr)) / sr
     sf.write(path, 0.3 * np.sin(2 * np.pi * freq * t), sr)
+
+
+class DecodeTest(unittest.TestCase):
+    def test_m4a_is_analysed(self):
+        # libsndfile has no AAC and librosa 1.x no audioread fallback: the
+        # companion decodes such files with ffmpeg.
+        import shutil
+        import subprocess
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg not installed")
+        with tempfile.TemporaryDirectory() as d:
+            wav, m4a = os.path.join(d, "a.wav"), os.path.join(d, "a.m4a")
+            sr = 44100
+            t = np.arange(sr * 12) / sr
+            # A 2 Hz pulse: something for the beat tracker to find.
+            sf.write(wav, 0.3 * np.sin(2 * np.pi * 440 * t) * (np.sin(2 * np.pi * 2 * t) > 0), sr)
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-c:a", "aac", m4a], check=True)
+            result = audio_analysis.analyze_song(m4a)
+            self.assertIsNotNone(result)
+            self.assertIsNotNone(result["bpm"])
+            self.assertAlmostEqual(result["duration"], 12, delta=0.5)
+            y, sr_out = audio_analysis._load_tail(m4a, 3.0)
+            self.assertEqual(sr_out, 44100)
+            self.assertAlmostEqual(len(y) / sr_out, 3.0, delta=0.2)
 
 
 class TransitionTest(unittest.TestCase):
@@ -271,6 +341,16 @@ class ServerTest(unittest.TestCase):
 
     def test_health_is_public(self):
         code, _, body = self.req("GET", "/health", key=None)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["status"], "ok")
+        self.assertEqual(json.loads(body)["version"], "1.4.0")
+
+    def test_key_check(self):
+        # The app needs a 200 success body to call a key valid (a proxy's 404
+        # for an unrouted /api/ must not look like one).
+        self.assertEqual(self.req("GET", "/api/key-check", key=None)[0], 403)
+        self.assertEqual(self.req("GET", "/api/key-check", key="wrong")[0], 403)
+        code, _, body = self.req("GET", "/api/key-check")
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(body)["status"], "ok")
 

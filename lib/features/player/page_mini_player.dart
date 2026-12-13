@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/providers.dart';
+import '../../core/utils/text_focus.dart';
 import '../../shared/theme/motion.dart';
 import 'mini_player.dart';
 import 'now_playing_screen.dart';
@@ -94,7 +95,7 @@ class _NowPlayingPageState extends ConsumerState<_NowPlayingPage>
         event.logicalKey != LogicalKeyboardKey.escape) {
       return false;
     }
-    if (FocusManager.instance.primaryFocus?.context?.widget is EditableText) {
+    if (isTextInputFocused()) {
       return false;
     }
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;

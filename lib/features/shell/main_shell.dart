@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/errors/app_errors.dart';
 import '../../core/db/database.dart' show PendingLike;
 import '../../core/providers.dart';
+import '../../core/utils/text_focus.dart';
 import '../../shared/utils/snack.dart';
 import '../home/home_screen.dart';
 import '../library/library_screen.dart';
@@ -86,9 +87,9 @@ class _MainShellState extends ConsumerState<MainShell>
 
   bool _handleNavKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
-    // Only intercept when no text field is focused.
-    final focus = FocusManager.instance.primaryFocus;
-    if (focus?.context?.widget is EditableText) return false;
+    // Only intercept when no text field is focused: the digits are typed
+    // into search, URLs and API keys.
+    if (isTextInputFocused()) return false;
 
     switch (event.logicalKey) {
       case LogicalKeyboardKey.digit1:

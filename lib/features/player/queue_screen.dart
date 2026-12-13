@@ -18,6 +18,7 @@ class QueueScreen extends ConsumerStatefulWidget {
 
 class _QueueScreenState extends ConsumerState<QueueScreen> {
   bool _playedExpanded = false;
+  bool _skippedExpanded = false;
 
   // Rows swiped away whose removal the handler hasn't published yet. Flutter
   // requires a dismissed Dismissible to leave the tree on the next frame, but
@@ -48,9 +49,15 @@ class _QueueScreenState extends ConsumerState<QueueScreen> {
     final upNext = currentIndex + 1 < songs.length
         ? songs.sublist(currentIndex + 1)
         : <Song>[];
-    final played = currentIndex > 0
-        ? songs.sublist(0, currentIndex)
-        : <Song>[];
+    // Before the current song: what played, and what a tap further down
+    // the queue jumped over (never played, so not "Played"). Each keeps its
+    // queue index for tap and remove.
+    final skippedIds = snapshot?.skippedIds ?? const <String>{};
+    final played = <(int, Song)>[];
+    final skipped = <(int, Song)>[];
+    for (var i = 0; i < currentIndex && i < songs.length; i++) {
+      (skippedIds.contains(songs[i].id) ? skipped : played).add((i, songs[i]));
+    }
 
     // Map target song index → transition that leads into it.
     final transitionMap = <int, PlannedTransition>{};
@@ -289,39 +296,58 @@ class _QueueScreenState extends ConsumerState<QueueScreen> {
                             ),
                           ),
 
-                        // ── Played ──
-                        SliverToBoxAdapter(
-                          child: _SectionHeader(
-                            title: 'Played',
-                            count: played.length,
-                            scheme: scheme,
-                            onTap: played.isNotEmpty
-                                ? () => setState(
-                                    () => _playedExpanded = !_playedExpanded)
-                                : null,
-                            expanded: _playedExpanded,
+                        // ── Played / Skipped ──
+                        for (final (title, entries, expanded, toggle) in [
+                          (
+                            'Played',
+                            played,
+                            _playedExpanded,
+                            () => _playedExpanded = !_playedExpanded,
                           ),
-                        ),
-                        if (played.isNotEmpty && _playedExpanded)
-                          SliverPadding(
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 16),
-                            sliver: SliverList(
-                              delegate: SliverChildBuilderDelegate(
-                                (context, i) => RepaintBoundary(
-                                  child: _PlayedItem(
-                                    song: played[i],
-                                    onTap: () => handler?.skipToIndex(i),
-                                    onRemove: () =>
-                                        handler?.removeFromQueue(i),
-                                    scheme: scheme,
-                                    textTheme: textTheme,
-                                  ),
-                                ),
-                                childCount: played.length,
-                              ),
+                          if (skipped.isNotEmpty)
+                            (
+                              'Skipped',
+                              skipped,
+                              _skippedExpanded,
+                              () => _skippedExpanded = !_skippedExpanded,
+                            ),
+                        ]) ...[
+                          SliverToBoxAdapter(
+                            child: _SectionHeader(
+                              title: title,
+                              count: entries.length,
+                              scheme: scheme,
+                              onTap: entries.isNotEmpty
+                                  ? () => setState(toggle)
+                                  : null,
+                              expanded: expanded,
                             ),
                           ),
+                          if (entries.isNotEmpty && expanded)
+                            SliverPadding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 16),
+                              sliver: SliverList(
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, i) {
+                                    final (index, song) = entries[i];
+                                    return RepaintBoundary(
+                                      child: _PlayedItem(
+                                        song: song,
+                                        onTap: () =>
+                                            handler?.skipToIndex(index),
+                                        onRemove: () =>
+                                            handler?.removeFromQueue(index),
+                                        scheme: scheme,
+                                        textTheme: textTheme,
+                                      ),
+                                    );
+                                  },
+                                  childCount: entries.length,
+                                ),
+                              ),
+                            ),
+                        ],
 
                         const SliverPadding(
                             padding: EdgeInsets.only(bottom: 24)),

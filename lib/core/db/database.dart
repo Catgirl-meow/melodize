@@ -248,6 +248,11 @@ class AppDatabase extends _$AppDatabase {
       (update(cachedSongs)..where((t) => t.id.equals(id)))
           .write(CachedSongsCompanion(starred: Value(when)));
 
+  /// Fires after a write to a table the taste model reads its first signals
+  /// from: play history, likes (cached stars and pending Deezer likes).
+  Stream<void> watchTasteInputs() => tableUpdates(TableUpdateQuery.onAllTables(
+      [playHistory, pendingLikes, cachedSongs]));
+
   // --- Pending likes ---
   Stream<List<PendingLike>> watchPendingLikes() => (select(pendingLikes)
         ..orderBy([(t) => OrderingTerm.desc(t.likedAt)]))

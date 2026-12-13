@@ -128,6 +128,13 @@ final companionAvailableProvider = StreamProvider<bool>((ref) async* {
   }
 });
 
+/// Whether the companion is up, changing only when that does. The health
+/// stream yields every 30 s; watching it directly re-ran the analysis
+/// providers on every tick, which downloaded every result and started a new
+/// analysis batch twice a minute.
+final _companionUpProvider = Provider<bool>((ref) => ref.watch(
+    companionAvailableProvider.select((v) => v.valueOrNull ?? false)));
+
 final canDeleteFromServerProvider = Provider<bool>(
     (ref) => ref.watch(companionAvailableProvider).valueOrNull ?? false);
 
@@ -145,7 +152,7 @@ final companionAudioApiProvider = Provider<CompanionAudioApi?>((ref) {
 /// Returns a [BpmCache] that the smart shuffle engine uses for ordering.
 final companionAnalysisProvider = FutureProvider<BpmCache?>((ref) async {
   final api = ref.watch(companionAudioApiProvider);
-  final available = ref.watch(companionAvailableProvider).valueOrNull ?? false;
+  final available = ref.watch(_companionUpProvider);
   if (api == null || !available) return null;
 
   final results = await api.getAllResults();
@@ -241,7 +248,7 @@ class CompanionAnalysisStatus {
 final companionAnalysisSyncProvider =
     StreamProvider<CompanionAnalysisStatus>((ref) async* {
   final api = ref.watch(companionAudioApiProvider);
-  final available = ref.watch(companionAvailableProvider).valueOrNull ?? false;
+  final available = ref.watch(_companionUpProvider);
   if (api == null || !available) {
     yield const CompanionAnalysisStatus(
       phase: CompanionAnalysisPhase.unavailable,
@@ -257,20 +264,29 @@ final companionAnalysisSyncProvider =
   }
 
   final results = await api.getAllResults();
-  final cachedIds = <String>{
-    for (final r in results)
-      if (r['song_id'] != null) r['song_id'].toString(),
-  };
+  final cachedIds = <String>{};
+  // Results an older companion analysis made: still used, but asked for
+  // again so they get the fields added since (beat grid, vocal sections).
+  final staleIds = <String>{};
+  for (final r in results) {
+    final id = r['song_id']?.toString();
+    if (id == null) continue;
+    cachedIds.add(id);
+    if (r['stale'] == true) staleIds.add(id);
+  }
   final missing = songs
-      .where((s) => !s.id.startsWith('deezer:') && !cachedIds.contains(s.id))
+      .where((s) =>
+          !s.id.startsWith('deezer:') &&
+          (!cachedIds.contains(s.id) || staleIds.contains(s.id)))
       .map((s) => s.id)
       .toList();
+  final cachedSongs = songs.length - missing.length;
 
   if (missing.isEmpty) {
     yield CompanionAnalysisStatus(
       phase: CompanionAnalysisPhase.ready,
       totalSongs: songs.length,
-      cachedSongs: cachedIds.length,
+      cachedSongs: cachedSongs,
     );
     return;
   }
@@ -278,66 +294,95 @@ final companionAnalysisSyncProvider =
   yield CompanionAnalysisStatus(
     phase: CompanionAnalysisPhase.queued,
     totalSongs: songs.length,
-    cachedSongs: cachedIds.length,
+    cachedSongs: cachedSongs,
     missingSongs: missing.length,
   );
 
   final job = await api.startAnalysis(songIds: missing);
+  final startStatus = job?['status']?.toString().toLowerCase();
   final jobId = job?['job_id']?.toString() ?? job?['jobId']?.toString();
+  if (startStatus == 'done') {
+    // Nothing needed analysing after all: the companion re-keyed songs
+    // whose Navidrome ID changed and answered at once, without a job.
+    ref.invalidate(companionAnalysisProvider);
+    yield CompanionAnalysisStatus(
+      phase: CompanionAnalysisPhase.ready,
+      totalSongs: songs.length,
+      cachedSongs: songs.length,
+    );
+    return;
+  }
   if (jobId == null || jobId.isEmpty) {
     yield CompanionAnalysisStatus(
       phase: CompanionAnalysisPhase.error,
       totalSongs: songs.length,
-      cachedSongs: cachedIds.length,
+      cachedSongs: cachedSongs,
       missingSongs: missing.length,
       message: 'Could not start analysis',
     );
     return;
   }
 
-  for (var attempt = 0; attempt < 120; attempt++) {
+  // A first analysis of a big library takes hours, so there is no overall
+  // time limit: polling stops when the job ends or the companion stops
+  // answering. Finished songs are picked up every few minutes on the way.
+  var unanswered = 0;
+  for (var attempt = 1;; attempt++) {
     await Future.delayed(const Duration(seconds: 3));
     final status = await api.pollAnalysis(jobId);
-    final raw = status?['status']?.toString().toLowerCase();
+    if (status == null) {
+      if (++unanswered < 10) continue;
+      ref.invalidate(companionAnalysisProvider);
+      yield CompanionAnalysisStatus(
+        phase: CompanionAnalysisPhase.error,
+        totalSongs: songs.length,
+        cachedSongs: cachedSongs,
+        missingSongs: missing.length,
+        message: 'Companion stopped answering during analysis',
+      );
+      return;
+    }
+    unanswered = 0;
+    final raw = status['status']?.toString().toLowerCase();
     final done = raw == 'done' || raw == 'complete' || raw == 'completed';
     final failed = raw == 'error' || raw == 'failed';
+    final analyzed = (status['analyzed'] as num?)?.toInt() ?? 0;
+    final failedSongs = (status['failed'] as num?)?.toInt() ?? 0;
 
     if (done) {
       ref.invalidate(companionAnalysisProvider);
       yield CompanionAnalysisStatus(
         phase: CompanionAnalysisPhase.ready,
         totalSongs: songs.length,
-        cachedSongs: songs.length,
+        cachedSongs: cachedSongs + analyzed,
+        missingSongs: failedSongs,
+        message: failedSongs > 0
+            ? '$failedSongs songs could not be analysed'
+            : null,
       );
       return;
     }
     if (failed) {
+      ref.invalidate(companionAnalysisProvider);
       yield CompanionAnalysisStatus(
         phase: CompanionAnalysisPhase.error,
         totalSongs: songs.length,
-        cachedSongs: cachedIds.length,
-        missingSongs: missing.length,
-        message: status?['error']?.toString() ?? 'Analysis failed',
+        cachedSongs: cachedSongs + analyzed,
+        missingSongs: missing.length - analyzed,
+        message: status['error']?.toString() ?? 'Analysis failed',
       );
       return;
     }
+    if (attempt % 100 == 0) ref.invalidate(companionAnalysisProvider);
 
     yield CompanionAnalysisStatus(
       phase: CompanionAnalysisPhase.running,
       totalSongs: songs.length,
-      cachedSongs: cachedIds.length,
-      missingSongs: missing.length,
+      cachedSongs: cachedSongs + analyzed,
+      missingSongs: missing.length - analyzed,
       message: raw,
     );
   }
-
-  yield CompanionAnalysisStatus(
-    phase: CompanionAnalysisPhase.error,
-    totalSongs: songs.length,
-    cachedSongs: cachedIds.length,
-    missingSongs: missing.length,
-    message: 'Analysis timed out',
-  );
 });
 
 /// Four-state readable status for the user's Deezer ARL cookie.
@@ -917,6 +962,18 @@ final recommendationsProvider =
       weights: TasteWeights(discovery: discovery),
     );
   } on NoTasteYet {
+    // Nothing to start from yet. The provider is otherwise refreshed only by
+    // hand, so the first plays and likes would show nothing until the app
+    // restarted: run again (once writes settle) when the taste inputs change.
+    Timer? settle;
+    final sub = db.watchTasteInputs().listen((_) {
+      settle?.cancel();
+      settle = Timer(const Duration(seconds: 2), ref.invalidateSelf);
+    });
+    ref.onDispose(() {
+      settle?.cancel();
+      sub.cancel();
+    });
     return const RecsEmptyNoHistory();
   } on AllRadiosFailed catch (e) {
     final reached = e.errors.values.whereType<NoDeezerRadio>();
