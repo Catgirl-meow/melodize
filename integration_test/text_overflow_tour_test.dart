@@ -124,6 +124,10 @@ void main() {
     await shot('home');
     await tester.drag(find.byType(Scrollable).first, const Offset(0, -500));
     await shot('home-scrolled');
+    // Back up: with recommendations on Home (they appear once the library
+    // has loaded) the playlist row is no longer built 500 px further down.
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 500));
+    await tester.pump(const Duration(milliseconds: 600));
 
     await tapText(_longPlaylist);
     await shot('playlist-detail');
