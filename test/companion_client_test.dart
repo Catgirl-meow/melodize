@@ -5,39 +5,53 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:melodize/core/api/navidrome_client.dart';
 
 /// A stand-in for melodize-companion's routing: `/health` is public, every
-/// `/api/` route checks the key first.
+/// `/api/` route checks the key first. With [proxyErrorPages] it behaves
+/// like a WAF in front of it (BunkerWeb): error bodies are replaced by an
+/// HTML page and only the status code survives.
 void main() {
   late HttpServer server;
   late String base;
   final seenKeys = <String?>[];
   const key = 'right-key';
+  var proxyErrorPages = false;
 
   setUp(() async {
     seenKeys.clear();
+    proxyErrorPages = false;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     base = 'http://127.0.0.1:${server.port}';
     server.listen((req) async {
-      final res = req.response..headers.contentType = ContentType.json;
       final path = req.uri.path;
+      int status = 200;
+      Object? body;
+      String? location;
       if (path == '/health') {
-        res.write(jsonEncode({'status': 'ok', 'version': '1.3.0'}));
+        body = {'status': 'ok', 'version': '1.3.0'};
       } else if (path == '/redirect/health') {
-        res
-          ..statusCode = 302
-          ..headers.set('location', '/elsewhere');
+        status = 302;
+        location = '/elsewhere';
       } else if (path == '/elsewhere') {
         seenKeys.add(req.headers.value('x-api-key'));
-        res.write(jsonEncode({'status': 'ok'}));
+        body = {'status': 'ok'};
       } else if (req.headers.value('x-api-key') != key) {
-        res
-          ..statusCode = 403
-          ..write(jsonEncode({'error': 'invalid or missing API key'}));
+        status = 403;
+        body = {'error': 'invalid or missing API key'};
       } else if (path.startsWith('/api/songs/download/')) {
-        res
-          ..statusCode = 404
-          ..write(jsonEncode({'error': 'job not found'}));
+        status = 404;
+        body = {'error': 'job not found'};
       } else {
-        res.statusCode = 404;
+        status = 404;
+      }
+      final res = req.response..statusCode = status;
+      if (location != null) res.headers.set('location', location);
+      if (proxyErrorPages && status >= 400) {
+        res
+          ..headers.contentType = ContentType.html
+          ..write('<html><body>$status error</body></html>');
+      } else if (body != null) {
+        res
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode(body));
       }
       await res.close();
     });
@@ -51,6 +65,15 @@ void main() {
   });
 
   test('a wrong key is not healthy, though /health answers', () async {
+    expect(await CompanionClient(baseUrl: base, apiKey: 'wrong').checkHealth(),
+        isFalse);
+  });
+
+  test('behind a proxy that replaces error pages, the status decides',
+      () async {
+    proxyErrorPages = true;
+    expect(await CompanionClient(baseUrl: base, apiKey: key).checkHealth(),
+        isTrue);
     expect(await CompanionClient(baseUrl: base, apiKey: 'wrong').checkHealth(),
         isFalse);
   });
