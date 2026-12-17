@@ -16,28 +16,34 @@ class LyricsResult {
   /// read.
   List<LyricLine> get syncedLines => _parsedSynced ??= _parseSyncedLines();
 
+  /// One timestamp tag: `[mm:ss]`, `[mm:ss.xx]`, `[mm:ss.xxx]` or
+  /// `[mm:ss:xx]`.
+  static final _stamp = RegExp(r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]');
+
   List<LyricLine> _parseSyncedLines() {
     if (synced == null) return const [];
-    final lines = synced!.split('\n');
     final result = <LyricLine>[];
-    final pattern = RegExp(r'\[(\d{2}):(\d{2})\.(\d{2,3})\]\s*(.*)');
-    for (final line in lines) {
-      final match = pattern.firstMatch(line);
-      if (match != null) {
-        try {
-          final min = int.parse(match.group(1)!);
-          final sec = int.parse(match.group(2)!);
-          final hundredths = match.group(3)!.padRight(3, '0').substring(0, 3);
-          final ms = int.parse(hundredths);
-          final text = (match.group(4) ?? '').trim();
-          if (text.isEmpty) continue;
-          result.add(LyricLine(
-            timestamp: Duration(minutes: min, seconds: sec, milliseconds: ms),
-            text: text,
-          ));
-        } on FormatException {
-          // Skip malformed timestamp lines
-        }
+    for (final line in synced!.split('\n')) {
+      // A repeated line (a chorus) carries all its times up front:
+      // "[00:12.00][01:30.00]Chorus". Each one is a line of its own.
+      final stamps = <Duration>[];
+      var rest = line.trimLeft();
+      for (var m = _stamp.matchAsPrefix(rest);
+          m != null;
+          m = _stamp.matchAsPrefix(rest)) {
+        final fraction = m.group(3) ?? '0';
+        stamps.add(Duration(
+          minutes: int.parse(m.group(1)!),
+          seconds: int.parse(m.group(2)!),
+          // ".5" is 500 ms, ".05" 50 ms, ".005" 5 ms.
+          milliseconds: int.parse(fraction.padRight(3, '0')),
+        ));
+        rest = rest.substring(m.end).trimLeft();
+      }
+      final text = rest.trim();
+      if (stamps.isEmpty || text.isEmpty) continue;
+      for (final at in stamps) {
+        result.add(LyricLine(timestamp: at, text: text));
       }
     }
     result.sort((a, b) => a.timestamp.compareTo(b.timestamp));

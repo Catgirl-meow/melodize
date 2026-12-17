@@ -117,7 +117,10 @@ class _SortSelection {
 }
 
 class DownloadedSongsScreen extends ConsumerStatefulWidget {
-  const DownloadedSongsScreen({super.key});
+  /// A search from outside the screen (Library's sidebar), applied on top
+  /// of the screen's own search field.
+  final String query;
+  const DownloadedSongsScreen({super.key, this.query = ''});
 
   @override
   ConsumerState<DownloadedSongsScreen> createState() =>
@@ -156,6 +159,7 @@ class _DownloadedSongsScreenState extends ConsumerState<DownloadedSongsScreen> {
 
   Future<void> _showSortSheet(BuildContext context) async {
     final result = await showModalBottomSheet<_SortSelection>(
+      isScrollControlled: true,
       context: context,
       showDragHandle: true,
       builder: (_) {
@@ -168,7 +172,7 @@ class _DownloadedSongsScreenState extends ConsumerState<DownloadedSongsScreen> {
             return SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                child: Column(
+                child: SingleChildScrollView(child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Padding(
@@ -216,7 +220,7 @@ class _DownloadedSongsScreenState extends ConsumerState<DownloadedSongsScreen> {
                         ),
                       ),
                   ],
-                ),
+                )),
               ),
             );
           },
@@ -278,6 +282,7 @@ class _DownloadedSongsScreenState extends ConsumerState<DownloadedSongsScreen> {
             final filteredSongs = _sortDownloadedSongs(
               songs.where((song) {
                 return _matchesSongQuery(song, _query) &&
+                    _matchesSongQuery(song, widget.query) &&
                     _matchesSongFilter(song, _filter);
               }),
               _sort,
@@ -288,6 +293,7 @@ class _DownloadedSongsScreenState extends ConsumerState<DownloadedSongsScreen> {
               final item = activeDownloads[id];
               if (item == null) return false;
               return _matchesSongQuery(item.song, _query) &&
+                  _matchesSongQuery(item.song, widget.query) &&
                   _matchesSongFilter(item.song, _filter);
             }).toList();
 

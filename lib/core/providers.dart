@@ -36,6 +36,7 @@ import 'audio/smart_shuffle_engine.dart';
 import 'api/companion_audio_api.dart';
 import 'db/database.dart';
 import 'downloads/download_files.dart';
+import 'downloads/server_imports.dart';
 import 'utils/platform_dirs.dart';
 import 'downloads/local_cover_cache.dart';
 import 'errors/app_errors.dart';
@@ -432,52 +433,92 @@ final deezerAccountStatusProvider =
   return DeezerClient.checkAccountStatus(arl);
 });
 
-Future<void> deleteSongFromServer(WidgetRef ref, Song song) async {
-  final companion = ref.read(companionClientProvider);
+/// Deletes [song] from the server through the companion, then cleans up
+/// Navidrome (rescan + purge from its missing-files list) and every local
+/// trace of it.
+///
+/// Takes the app's [ProviderContainer], not a widget's `WidgetRef`: the song
+/// row that started the delete disappears from the list as soon as the song
+/// is marked pending, and a disposed `WidgetRef` would throw on the next
+/// read, stopping the delete half way (file gone, Navidrome never told).
+///
+/// Throws when the server refuses or fails the delete; the song is then
+/// shown again. Failures after the file is gone (Navidrome cleanup, local
+/// cleanup) don't throw: they go to [AppErrors], since the song *was*
+/// deleted and the screen that asked may be gone by then.
+Future<void> deleteSongFromServer(ProviderContainer c, Song song) async {
+  final companion = c.read(companionClientProvider);
   if (companion == null) throw Exception('Companion not configured');
+  final label = '"${song.title}" (${song.id})';
 
-  // 0. Mark as pending-delete so it's filtered from the song list immediately,
+  // 0. Mark as pending-delete so it's filtered from song lists immediately,
   //    even if the server re-returns it before the rescan completes.
-  ref.read(_pendingDeleteIdsProvider.notifier).update((s) => {...s, song.id});
+  final pending = c.read(_pendingDeleteIdsProvider.notifier);
+  pending.update((s) => {...s, song.id});
 
-  // 1. Delete file on server
-  await companion.deleteSong(song.id);
+  // 1. Delete the file on the server. On failure the song comes back.
+  try {
+    await companion.deleteSong(song.id);
+  } catch (e) {
+    pending.update((s) => s.difference({song.id}));
+    debugPrint('[Delete] Deleting $label failed: ${describeError(e)} ($e)');
+    rethrow;
+  }
+  debugPrint('[Delete] Deleted $label on the server');
 
-  // 2. Trigger a Navidrome rescan (non-fatal if it fails), then purge the
-  //    song from Navidrome's "missing files" list once the scan flags it,
-  //    otherwise it lingers there forever. Runs in the background.
-  final subsonic = ref.read(subsonicClientProvider);
-  final config = ref.read(serverConfigProvider).valueOrNull;
-  if (subsonic != null) {
-    unawaited(subsonic.startScan().then((_) {
-      if (config == null) return null;
-      return purgeDeletedSongs(
-        subsonic: subsonic,
-        native: NavidromeNativeClient(config),
-        songIds: [song.id],
-      );
-    }));
+  // 2. Rescan Navidrome and purge the song from its missing-files list once
+  //    the scan flags it, otherwise it lingers there forever. Runs in the
+  //    background; failures are reported, not swallowed.
+  unawaited(_cleanUpNavidromeAfterDelete(c, song));
+
+  // 3-6. Local cleanup.
+  try {
+    final db = c.read(databaseProvider);
+    final row = await db.getSongById(song.id);
+    if (row?.localPath != null) {
+      final file = File(row!.localPath!);
+      if (await file.exists()) await file.delete();
+    }
+    await db.deleteSongCompletely(song.id);
+    c.read(audioHandlerNotifierProvider)?.removeSongById(song.id);
+  } catch (e) {
+    AppErrors.report(
+        '"${song.title}" was deleted from the server, but removing its '
+        'local copy failed',
+        e);
   }
 
-  // 3. Clean up local download file if present
-  final db = ref.read(databaseProvider);
-  final row = await db.getSongById(song.id);
-  if (row?.localPath != null) {
-    final file = File(row!.localPath!);
-    if (await file.exists()) await file.delete();
+  // allSongsProvider is NOT invalidated here: it re-filters on the pending
+  // set from step 0, and a reload would flash a loading spinner and reset
+  // the scroll position.
+  c.invalidate(downloadedSongsProvider);
+  final albumId = song.albumId;
+  if (albumId != null && albumId.isNotEmpty) {
+    c.invalidate(albumSongsProvider(albumId));
   }
+}
 
-  // 4. Remove all local DB traces
-  await db.deleteSongCompletely(song.id);
-
-  // 5. Remove from active playback queue
-  ref.read(audioHandlerNotifierProvider)?.removeSongById(song.id);
-
-  // 6. Refresh downloads list (song file was deleted in step 3).
-  // allSongsProvider is NOT invalidated here — _pendingDeleteIdsProvider
-  // already triggers its rebuild at step 0, avoiding a double-reload that
-  // would flash a loading spinner and reset the scroll position.
-  ref.invalidate(downloadedSongsProvider);
+Future<void> _cleanUpNavidromeAfterDelete(
+    ProviderContainer c, Song song) async {
+  final what = '"${song.title}" was deleted, but Navidrome still lists it. '
+      'Run Settings → Remove missing files';
+  final subsonic = c.read(subsonicClientProvider);
+  final config = c.read(serverConfigProvider).valueOrNull;
+  if (subsonic == null || config == null) {
+    AppErrors.report('$what (no Navidrome server configured)');
+    return;
+  }
+  try {
+    await subsonic.startScan();
+    await purgeDeletedSongs(
+      subsonic: subsonic,
+      native: NavidromeNativeClient(config),
+      songIds: [song.id],
+    );
+    debugPrint('[Delete] Navidrome purged "${song.title}" (${song.id})');
+  } catch (e) {
+    AppErrors.report(what, e);
+  }
 }
 
 // --- Audio Handler ---
@@ -557,22 +598,44 @@ final _pendingDeleteIdsProvider = StateProvider<Set<String>>((ref) => {});
 
 // --- Songs ---
 // Stale-while-revalidate: shows cached songs immediately, refreshes from server
-final allSongsProvider = StreamProvider<List<Song>>((ref) async* {
+final allSongsProvider = StreamProvider<List<Song>>((ref) {
   final db = ref.watch(databaseProvider);
   final client = ref.watch(subsonicClientProvider);
-  final deletedIds = ref.watch(_pendingDeleteIdsProvider);
+  final offline = _deviceOffline(ref);
 
-  List<Song> filter(List<Song> songs) => deletedIds.isEmpty
-      ? songs
-      : songs.where((s) => !deletedIds.contains(s.id)).toList();
+  // Pending deletes are listened to, not watched: a delete (or a refused
+  // delete putting the song back) re-filters the list already loaded. Watching
+  // rebuilt this provider and refetched the whole library on every change,
+  // and a change during a refresh left that refresh using a stale `ref`
+  // (Riverpod asserts on it in debug builds).
+  final out = StreamController<List<Song>>();
+  var disposed = false;
+  ref.onDispose(() {
+    disposed = true;
+    out.close();
+  });
+  List<Song>? latest;
+  void emit() {
+    final songs = latest;
+    if (disposed || songs == null) return;
+    final deletedIds = ref.read(_pendingDeleteIdsProvider);
+    out.add(deletedIds.isEmpty
+        ? songs
+        : songs.where((s) => !deletedIds.contains(s.id)).toList());
+  }
 
-  // Always emit cached songs immediately (with correct isDownloaded from DB)
-  final cached = await db.getAllCachedSongs();
-  yield filter(cached.map(_rowToSong).toList());
+  ref.listen<Set<String>>(_pendingDeleteIdsProvider, (_, __) => emit());
 
-  // Offline the cached library is the whole answer; the refresh runs when
-  // the connection returns (watching connectivity re-runs this provider).
-  if (client != null && !_deviceOffline(ref)) {
+  Future<void> load() async {
+    // Always emit cached songs immediately (with correct isDownloaded from DB)
+    final cached = await db.getAllCachedSongs();
+    if (disposed) return;
+    latest = cached.map(_rowToSong).toList();
+    emit();
+
+    // Offline the cached library is the whole answer; the refresh runs when
+    // the connection returns (watching connectivity re-runs this provider).
+    if (client == null || offline) return;
     try {
       final fresh = await client.getAllSongs();
       await db.upsertSongs(fresh.map(_songToCompanion).toList());
@@ -590,28 +653,31 @@ final allSongsProvider = StreamProvider<List<Song>>((ref) async* {
       // Re-read from DB so isDownloaded / localPath are preserved — avoids
       // downloadBatch seeing all songs as not-downloaded on app restart.
       final updated = await db.getAllCachedSongs();
-      final updatedSongs = updated.map(_rowToSong).toList();
+      if (disposed) return;
+      latest = updated.map(_rowToSong).toList();
 
-      // If the server no longer returns pending-delete songs, clear them from the set.
-      // Only write when the set actually shrinks: this provider watches it,
-      // and a new-but-equal Set would rebuild it and refetch the whole
-      // library in a loop for as long as the server still returns the song.
-      if (deletedIds.isNotEmpty) {
-        final stillPending = deletedIds.intersection(freshIds);
-        if (stillPending.length != deletedIds.length) {
-          ref.read(_pendingDeleteIdsProvider.notifier).state = stillPending;
-        }
+      // Songs the server no longer returns are no longer pending deletes.
+      final pending = ref.read(_pendingDeleteIdsProvider.notifier);
+      final stillPending = pending.state.intersection(freshIds);
+      if (stillPending.length != pending.state.length) {
+        pending.state = stillPending; // re-emits through the listener
+      } else {
+        emit();
       }
-      yield filter(updatedSongs);
       ref.read(librarySyncErrorProvider.notifier).state = null;
     } catch (e) {
       // Keep showing the cached library (that is what makes the app usable
       // offline), but record the failure so the Library screen says the
       // list is stale instead of passing it off as current.
       debugPrint('Library refresh failed: $e');
-      ref.read(librarySyncErrorProvider.notifier).state = e;
+      if (!disposed) ref.read(librarySyncErrorProvider.notifier).state = e;
     }
   }
+
+  load().catchError((Object e, StackTrace st) {
+    if (!disposed) out.addError(e, st);
+  });
+  return out.stream;
 });
 
 /// Why the last library refresh from the server failed, or null when it
@@ -629,6 +695,27 @@ final librarySyncErrorProvider = StateProvider<Object?>((_) => null);
 final pendingLikesProvider = StreamProvider<List<PendingLike>>(
     (ref) => ref.watch(databaseProvider).watchPendingLikes());
 
+/// Pending likes still waiting for their song: those whose library song is
+/// already liked are done (the row is dropped a moment later), and listing
+/// them would show the song as both liked and waiting.
+final waitingLikesProvider = Provider<AsyncValue<List<PendingLike>>>((ref) {
+  final liked = ref.watch(likesProvider);
+  final library = ref.watch(allSongsProvider).valueOrNull ?? const <Song>[];
+  return ref.watch(pendingLikesProvider).whenData((pending) {
+    final done = {
+      for (final (p, song) in matchPendingLikes([
+        for (final p in pending)
+          (deezerId: p.deezerId, title: p.title, artist: p.artist)
+      ], library))
+        if (liked.contains(song.id)) p.deezerId,
+    };
+    return [
+      for (final p in pending)
+        if (!done.contains(p.deezerId)) p
+    ];
+  });
+});
+
 /// Ids of liked library songs. Kept alive by MainShell so pending likes are
 /// reconciled on every library sync, whichever screen is open.
 final likesProvider = StateNotifierProvider<LikesNotifier, Set<String>>(
@@ -643,6 +730,32 @@ final isLikedProvider = Provider.family<bool, String>((ref, songId) {
   }
   return ref.watch(likesProvider.select((ids) => ids.contains(songId)));
 });
+
+/// The library song a Deezer track became (same matching as pending likes),
+/// or null while it isn't in the library.
+final libraryMatchProvider =
+    Provider.family<Song?, ({String title, String artist})>((ref, t) {
+  final songs = ref.watch(allSongsProvider).valueOrNull ?? const <Song>[];
+  return libraryMatchFor(t.title, t.artist, songs);
+});
+
+/// Whether [song] is liked. For a Deezer track that is its pending like or,
+/// once it has been added to the library, the like on the library song it
+/// became: the pending row is dropped then, and the heart on the preview
+/// must not empty (tapping it again started a second import).
+final songLikedProvider =
+    Provider.family<bool, ({String id, String title, String artist})>(
+        (ref, s) {
+  if (!s.id.startsWith('deezer:')) return ref.watch(isLikedProvider(s.id));
+  if (ref.watch(isLikedProvider(s.id))) return true;
+  final match =
+      ref.watch(libraryMatchProvider((title: s.title, artist: s.artist)));
+  return match != null && ref.watch(isLikedProvider(match.id));
+});
+
+/// Key for [songLikedProvider].
+({String id, String title, String artist}) likeKeyOf(Song song) =>
+    (id: song.id, title: song.title, artist: song.artist);
 
 /// Liked library songs, newest like first.
 final likedSongsProvider = Provider<AsyncValue<List<Song>>>((ref) {
@@ -780,6 +893,95 @@ class LikesNotifier extends StateNotifier<Set<String>> {
     } finally {
       _reconciling = false;
     }
+  }
+}
+
+/// Companion jobs adding Deezer tracks to the server library, by Deezer id:
+/// running, or failed with the reason. A finished job leaves the map (the
+/// library refresh brings the song in, and its pending like is applied).
+/// App-wide, so leaving the screen that started a job doesn't stop it.
+final serverImportsProvider =
+    StateNotifierProvider<ServerImportsNotifier, Map<int, ServerImport>>(
+        (ref) => ServerImportsNotifier(ref));
+
+class ServerImportsNotifier extends StateNotifier<Map<int, ServerImport>> {
+  final Ref _ref;
+  int _noticeSeq = 0;
+  ServerImportsNotifier(this._ref) : super(const {});
+
+  /// Starts adding Deezer track [deezerId] to the server and follows the job
+  /// in the background. Throws when the companion refuses to start it (the
+  /// caller shows why); later failures are kept in the state and announced.
+  Future<void> start(int deezerId) async {
+    final companion = _ref.read(companionClientProvider);
+    if (companion == null) throw Exception('Companion not configured');
+    final prefs = _ref.read(preferencesNotifierProvider);
+    final jobId = await companion.startDownload(
+        'https://www.deezer.com/track/$deezerId',
+        deezerArl: prefs.hasDeezerArl ? prefs.deezerArl : null);
+    follow(deezerId, companion, jobId);
+  }
+
+  /// Follows an already started job [jobId] for [deezerId].
+  void follow(int deezerId, CompanionClient companion, String jobId) {
+    if (!mounted) return;
+    state = {...state, deezerId: const ServerImport.running()};
+    unawaited(_follow(deezerId, companion, jobId));
+  }
+
+  Future<void> _follow(
+      int deezerId, CompanionClient companion, String jobId) async {
+    String? error;
+    try {
+      error = await followServerImport(
+        companion: companion,
+        jobId: jobId,
+        subsonic: _ref.read(subsonicClientProvider),
+        cancelled: () => !mounted,
+        onConnectionLost: (m) => _notice(m, isError: true),
+        onIndexed: () async {
+          if (!mounted) return;
+          _notice('Added to Navidrome — refreshing library…');
+          _refreshLibrary();
+        },
+      );
+    } catch (e) {
+      error = 'Download failed: ${describeError(e)}';
+    }
+    if (!mounted) return;
+    if (error == null) {
+      state = {...state}..remove(deezerId);
+    } else {
+      state = {...state, deezerId: ServerImport.failed(error)};
+      _notice(error, isError: true);
+    }
+  }
+
+  void _refreshLibrary() {
+    for (final p in <ProviderOrFamily>[
+      allSongsProvider,
+      allAlbumsProvider,
+      allArtistsProvider,
+      newestAlbumsProvider,
+      albumSongsProvider,
+      artistAlbumsProvider,
+      artistAllSongsProvider,
+      playlistsProvider,
+      playlistSongsProvider,
+    ]) {
+      _ref.invalidate(p);
+    }
+  }
+
+  /// Forgets [deezerId] (its like was removed).
+  void forget(int deezerId) {
+    if (state.containsKey(deezerId)) state = {...state}..remove(deezerId);
+  }
+
+  void _notice(String message, {bool isError = false}) {
+    if (!mounted) return;
+    _ref.read(downloadNoticeProvider.notifier).state =
+        DownloadNotice(--_noticeSeq, message, isError: isError);
   }
 }
 
@@ -1146,10 +1348,15 @@ final albumSongsProvider =
     FutureProvider.family<List<Song>, String>((ref, albumId) async {
   final client = ref.watch(subsonicClientProvider);
   if (client == null) return [];
-  if (_deviceOffline(ref)) {
-    return cachedAlbumSongs(await _cachedSongs(ref), albumId);
-  }
-  return await client.getAlbumSongs(albumId);
+  // Navidrome keeps returning a deleted song until its rescan has run, so
+  // hide songs deleted in this session, as the Songs list does.
+  final deletedIds = ref.watch(_pendingDeleteIdsProvider);
+  final songs = _deviceOffline(ref)
+      ? cachedAlbumSongs(await _cachedSongs(ref), albumId)
+      : await client.getAlbumSongs(albumId);
+  return deletedIds.isEmpty
+      ? songs
+      : songs.where((s) => !deletedIds.contains(s.id)).toList();
 });
 
 // --- Artists ---
@@ -1486,6 +1693,9 @@ Future<void> _persistLyrics(
   }
 }
 
+/// Songs whose cached plain lyrics were re-checked for synced ones this run.
+final _plainLyricsRechecked = <String>{};
+
 /// Fetches lyrics with an LRCLIB → lyrics.ovh fallback. Shared by
 /// [lyricsProvider] and the download pre-cache so both paths follow the same
 /// cache/fallback rules. Throws when every provider failed for transport or
@@ -1508,6 +1718,7 @@ Future<LyricsResult?> _fetchLyrics({
 }) async {
   // Cache first: lyrics are available offline and cache hits avoid the
   // network entirely.
+  LyricsResult? cachedPlain;
   try {
     final cached = await db.getCachedLyrics(q.songId);
     if (cached != null) {
@@ -1515,13 +1726,39 @@ Future<LyricsResult?> _fetchLyrics({
         plain: cached.plainLyrics,
         synced: cached.syncedLyrics,
       );
-      if (cachedResult.isUsable) return cachedResult;
+      if (cachedResult.hasSynced) return cachedResult;
+      if (cachedResult.isUsable) cachedPlain = cachedResult;
     }
   } catch (_) {
     // Treat DB errors as a cache miss.
   }
 
-  if (!networkAllowed || (cancelToken?.isCancelled ?? false)) return null;
+  if (!networkAllowed || (cancelToken?.isCancelled ?? false)) {
+    return cachedPlain;
+  }
+
+  // Cached untimed lyrics would otherwise hide synced ones published later
+  // (rows have no TTL): ask LRCLIB again, once per song per app run, and
+  // keep the cached text when it still has nothing better.
+  if (cachedPlain != null) {
+    if (!_plainLyricsRechecked.add(q.songId)) return cachedPlain;
+    try {
+      final lrc = await LrcLibClient().getLyrics(
+        artist: q.artist,
+        title: q.title,
+        album: q.album,
+        duration: q.duration,
+        cancelToken: cancelToken,
+      );
+      if (lrc != null && lrc.hasSynced) {
+        await _persistLyrics(db, q.songId, lrc);
+        return lrc;
+      }
+    } catch (e) {
+      debugPrint('[Lyrics] re-checking LRCLIB for synced lyrics failed: $e');
+    }
+    return cachedPlain;
+  }
 
   // LRCLIB first: it can return synced lyrics.
   LyricsResult? result;

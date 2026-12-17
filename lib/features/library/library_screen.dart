@@ -484,12 +484,14 @@ class _WideLibraryState extends ConsumerState<_WideLibrary>
                 ),
           body: list,
         );
+      // The sidebar search filters the pane it is used on.
       case _LikedPane():
-        return const LikedSongsScreen(key: ValueKey('liked'));
+        return LikedSongsScreen(key: const ValueKey('liked'), query: query);
       case _DownloadedPane():
-        return const DownloadedSongsScreen(key: ValueKey('downloaded'));
+        return DownloadedSongsScreen(
+            key: const ValueKey('downloaded'), query: query);
       case _RecentPane():
-        return const RecentlyAddedScreen(key: ValueKey('recent'));
+        return RecentlyAddedScreen(key: const ValueKey('recent'), query: query);
       case _PlaylistPane(:final playlist):
         return PlaylistDetailScreen(
             key: ValueKey('playlist-${playlist.id}'), playlist: playlist);
@@ -649,15 +651,24 @@ class _Sidebar extends ConsumerWidget {
             child: SearchBar(
               key: const Key('library-search-field'),
               controller: searchController,
-              hintText: 'Search your library',
+              // Says what it searches: the pane on screen, or the whole
+              // library from Overview and from a playlist.
+              hintText: switch (pane) {
+                _LikedPane() => 'Search liked songs',
+                _DownloadedPane() => 'Search downloaded songs',
+                _RecentPane() => 'Search recently added',
+                _ViewPane(:final view) when view != LibraryView.all =>
+                  'Search ${libraryViewLabel(view).toLowerCase()}',
+                _ => 'Search your library',
+              },
               leading: const Icon(Icons.search_rounded),
               elevation: const WidgetStatePropertyAll(0),
               constraints: const BoxConstraints(minHeight: 44),
-              // Collection pages have no search of their own: the first
-              // typed character moves to the overview, which searches
-              // everything. Only focusing the field leaves the pane alone.
+              // Song lists (liked, downloaded, recent) filter in place. A
+              // playlist page can't (filtering would break drag-reorder), so
+              // typing there searches the whole library from Overview.
               onChanged: (text) {
-                if (text.isNotEmpty && pane is! _ViewPane) {
+                if (text.isNotEmpty && pane is _PlaylistPane) {
                   onPane(const _ViewPane(LibraryView.all));
                 }
               },

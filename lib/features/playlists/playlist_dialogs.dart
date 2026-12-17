@@ -224,6 +224,7 @@ Future<void> showPlaylistMenu(
   final editable =
       playlist.isEditableBy(ref.read(currentUsernameProvider));
   return showModalBottomSheet<void>(
+      isScrollControlled: true,
     context: context,
     useRootNavigator: true,
     showDragHandle: true,
@@ -234,7 +235,7 @@ Future<void> showPlaylistMenu(
       }
 
       return SafeArea(
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
@@ -291,7 +292,7 @@ Future<void> showPlaylistMenu(
               ),
             const SizedBox(height: 8),
           ],
-        ),
+        )),
       );
     },
   );

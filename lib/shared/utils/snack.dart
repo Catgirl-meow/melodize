@@ -59,6 +59,9 @@ void showStyledSnack(BuildContext context, String message,
             isError ? scheme.errorContainer : scheme.inverseSurface,
         shape:
             RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        // A snackbar with an action would otherwise persist until tapped
+        // (Flutter's default since 3.29): Undo must time out like any other.
+        persist: false,
         action: actionLabel == null || onAction == null
             ? null
             : SnackBarAction(
