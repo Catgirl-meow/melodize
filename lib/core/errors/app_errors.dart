@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -23,14 +24,21 @@ String describeError(Object error) {
       case DioExceptionType.cancel:
         return 'Request was cancelled';
       case DioExceptionType.badResponse:
+        // The server's own explanation, when it gave one, says more than
+        // the status code ("path outside music directory", "song not found
+        // in database").
+        final said = serverMessage(error.response?.data);
         if (status == 401 || status == 403) {
-          return 'Access denied (HTTP $status) — check your credentials';
+          return said != null
+              ? 'Access denied (HTTP $status): $said'
+              : 'Access denied (HTTP $status) — check your credentials';
         }
-        if (status == 404) return 'Not found on the server (HTTP 404)';
-        if (status != null && status >= 500) {
-          return 'Server error (HTTP $status)';
-        }
-        return 'Unexpected server response (HTTP $status)';
+        final base = status == 404
+            ? 'Not found on the server (HTTP 404)'
+            : status != null && status >= 500
+                ? 'Server error (HTTP $status)'
+                : 'Unexpected server response (HTTP $status)';
+        return said != null ? '$base: $said' : base;
       case DioExceptionType.connectionError:
       case DioExceptionType.unknown:
         final inner = error.error;
@@ -63,6 +71,45 @@ String describeError(Object error) {
     if (text.startsWith(prefix)) text = text.substring(prefix.length);
   }
   return text;
+}
+
+/// The error text in a failed response's body: `{"error": "..."}` (the
+/// companion), `{"detail"|"message": "..."}`, a Subsonic error, or a short
+/// plain-text body. Null for HTML pages (proxies, WAFs) and empty bodies.
+@visibleForTesting
+String? serverMessage(Object? body) {
+  String? clean(Object? v) {
+    if (v is! String) return null;
+    final t = v.trim();
+    if (t.isEmpty || t.length > 200 || t.startsWith('<')) return null;
+    return t;
+  }
+
+  if (body is Map) {
+    final subsonic = body['subsonic-response'];
+    if (subsonic is Map && subsonic['error'] is Map) {
+      return clean((subsonic['error'] as Map)['message']);
+    }
+    for (final key in const ['error', 'detail', 'message']) {
+      final v = body[key];
+      if (v is Map) return clean(v['message']);
+      final text = clean(v);
+      if (text != null) return text;
+    }
+    return null;
+  }
+  if (body is String) {
+    final t = body.trim();
+    if (t.startsWith('{')) {
+      try {
+        return serverMessage(jsonDecode(t));
+      } catch (_) {
+        return clean(t);
+      }
+    }
+    return clean(t);
+  }
+  return null;
 }
 
 /// Thrown instead of starting a network request while the device has no

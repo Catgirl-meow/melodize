@@ -98,11 +98,12 @@ void showSortSheet<T>(
 }) {
   final scheme = Theme.of(context).colorScheme;
   showModalBottomSheet<void>(
+      isScrollControlled: true,
     context: context,
     useRootNavigator: true,
     showDragHandle: true,
     builder: (sheetContext) => SafeArea(
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
@@ -132,7 +133,7 @@ void showSortSheet<T>(
             ),
           const SizedBox(height: 8),
         ],
-      ),
+      )),
     ),
   );
 }

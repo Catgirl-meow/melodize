@@ -264,9 +264,10 @@ void showAlbumSheet(BuildContext context, WidgetRef ref, Album album) {
   }
 
   showModalBottomSheet<void>(
+      isScrollControlled: true,
     context: context,
     builder: (sheetContext) => SafeArea(
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -364,7 +365,7 @@ void showAlbumSheet(BuildContext context, WidgetRef ref, Album album) {
           ),
           const SizedBox(height: 8),
         ],
-      ),
+      )),
     ),
   );
 }

@@ -224,11 +224,12 @@ class _MoreButton extends ConsumerWidget {
     final canDelete = ref.read(canDeleteFromServerProvider);
     final scheme = Theme.of(context).colorScheme;
     showModalBottomSheet(
+      isScrollControlled: true,
       context: context,
       useRootNavigator: true,
       showDragHandle: true,
       builder: (_) => SafeArea(
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             // Song header — gives the user visual confirmation of which song
@@ -375,7 +376,7 @@ class _MoreButton extends ConsumerWidget {
                 },
               ),
           ],
-        ),
+        )),
       ),
     );
   }

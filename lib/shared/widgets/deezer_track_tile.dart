@@ -17,8 +17,7 @@ class DeezerTrackTile extends ConsumerStatefulWidget {
   ConsumerState<DeezerTrackTile> createState() => _DeezerTrackTileState();
 }
 
-class _DeezerTrackTileState extends ConsumerState<DeezerTrackTile>
-    with DownloadPollingMixin {
+class _DeezerTrackTileState extends ConsumerState<DeezerTrackTile> {
   void _playPreview() {
     final song = Song.fromRecommendation(
       deezerId: widget.track.deezerId,
@@ -35,15 +34,11 @@ class _DeezerTrackTileState extends ConsumerState<DeezerTrackTile>
   }
 
   Future<void> _saveToServer() async {
-    final companion = ref.read(companionClientProvider);
-    if (companion == null) return;
     final prefs = ref.read(preferencesNotifierProvider);
-    final url = 'https://www.deezer.com/track/${widget.track.deezerId}';
     try {
-      final jobId = await companion.startDownload(
-        url,
-        deezerArl: prefs.hasDeezerArl ? prefs.deezerArl : null,
-      );
+      await ref
+          .read(serverImportsProvider.notifier)
+          .start(widget.track.deezerId);
       if (!mounted) return;
       showStyledSnack(
         context,
@@ -51,7 +46,6 @@ class _DeezerTrackTileState extends ConsumerState<DeezerTrackTile>
             ? 'Downloading FLAC to Navidrome server…'
             : 'Downloading to Navidrome server (add Deezer ARL in Settings for lossless)',
       );
-      startDownloadPolling(companion, jobId);
     } catch (e) {
       if (!mounted) return;
       showStyledSnack(

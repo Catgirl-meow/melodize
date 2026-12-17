@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../models/lyrics_result.dart';
 
 class LrcLibClient {
@@ -11,6 +12,10 @@ class LrcLibClient {
     connectTimeout: const Duration(seconds: 8),
     receiveTimeout: const Duration(seconds: 10),
   ));
+
+  /// The transport, for tests to answer with their own adapter.
+  @visibleForTesting
+  Dio get dio => _dio;
 
   Future<LyricsResult?> getLyrics({
     required String artist,

@@ -60,6 +60,27 @@ void main() {
       expect(describeError(e), 'Could not connect: Connection refused');
     });
 
+    test('adds the server\'s own explanation of a refusal', () {
+      DioException bad(int status, Object? body) {
+        final ro = RequestOptions(path: '/api/songs/x');
+        return DioException.badResponse(
+          statusCode: status,
+          requestOptions: ro,
+          response: Response(requestOptions: ro, statusCode: status, data: body),
+        );
+      }
+
+      expect(describeError(bad(403, {'error': 'path outside music directory'})),
+          'Access denied (HTTP 403): path outside music directory');
+      expect(describeError(bad(404, '{"error": "song not found in database"}')),
+          'Not found on the server (HTTP 404): song not found in database');
+      expect(describeError(bad(500, {'detail': 'disk full'})),
+          'Server error (HTTP 500): disk full');
+      // A proxy's HTML page says nothing useful; keep the short form.
+      expect(describeError(bad(403, '<html><body>Blocked</body></html>')),
+          'Access denied (HTTP 403) — check your credentials');
+    });
+
     test('strips Dart exception prefixes', () {
       expect(describeError(Exception('Subsonic error: Wrong password')),
           'Wrong password');

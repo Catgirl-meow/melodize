@@ -51,6 +51,7 @@ class _MainShellState extends ConsumerState<MainShell>
   // ScaffoldMessenger.of(context) would find the app's root messenger, which
   // has no Scaffold while the shell is showing, and every snack was dropped.
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
+  final _playerMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
   static const _icons = [
     Icons.home_outlined,
@@ -72,7 +73,17 @@ class _MainShellState extends ConsumerState<MainShell>
     _playerAnim = AnimationController(
       vsync: this,
       duration: Motion.enter.duration,
-    )..addListener(() => _playerOpen.value = _playerAnim.value > 0.01);
+    )..addListener(() {
+        final open = _playerAnim.value > 0.01;
+        // The player's messenger stays mounted while it is closed, so a
+        // snack raised there (Undo after "Not interested") would show again
+        // on the next open. Closing the player ends them. Watches the value:
+        // the shell closes with animateTo(0), which ends as "completed".
+        if (!open && _playerOpen.value) {
+          _playerMessengerKey.currentState?.clearSnackBars();
+        }
+        _playerOpen.value = open;
+      });
     HardwareKeyboard.instance.addHandler(_handleNavKey);
   }
 
@@ -503,6 +514,7 @@ class _MainShellState extends ConsumerState<MainShell>
                   // up over the list only after the player was closed.
                   child: RepaintBoundary(
                     child: ScaffoldMessenger(
+                      key: _playerMessengerKey,
                       child: Scaffold(
                         backgroundColor: Colors.transparent,
                         resizeToAvoidBottomInset: false,

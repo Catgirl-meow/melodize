@@ -45,6 +45,24 @@ The library (`scripts/gen-test-library.sh`) has known albums the tests rely on: 
 edge cases (no tags, a 1-second and a 9-minute track, 96 kHz FLAC), a "Delete Me" album and
 "Long Names" for layout checks. **Never point any test at a production server.**
 
+### The test companion: `scripts/test-companion.sh`
+
+```bash
+scripts/test-companion.sh up                 # real companion on 127.0.0.1:4535, beside the test server
+EXTRA_DEFINES="$(scripts/test-companion.sh defines)" scripts/test-linux.sh integration_test/delete_from_server_test.dart
+EXTRA_DEFINES="$(scripts/test-companion.sh defines android)" scripts/test-android.sh integration_test/delete_from_server_test.dart
+EXTRA_DEFINES="$(scripts/test-companion.sh defines)" scripts/test-linux.sh integration_test/qa_v1_18_3_test.dart
+scripts/test-navidrome.sh reset              # the deletes are real: restore the library
+scripts/test-companion.sh down
+```
+
+It runs `companion/melodize-companion` (through uv) on the test server's music folder and database,
+and answers deletes by song so the test can reach each path: "Deletable 1" after 2 s, "Deletable
+2" with HTTP 403, others normally. It also fakes two Deezer imports for `qa_v1_18_3_test.dart`
+(no Deezer needed): track 990001 adds "Shared Horizon" credited to "Lumen Drift • Kaito Ren", 990002
+fails. Run these tests on their own and reset afterwards: the shuffle tests count the whole
+library.
+
 ## Integration tests
 
 Files in `integration_test/`, each a separate app launch with an empty app profile:
@@ -58,6 +76,8 @@ Files in `integration_test/`, each a separate app launch with an empty app profi
 | `player_end_back_mute_test.dart` | the end of the queue (paused, Play replays the song), system Back closing Now Playing, the M mute key restoring the earlier volume, Escape closing Now Playing opened from an album page, Library → Downloaded across a narrow-then-wide resize (Linux) |
 | `shuffle_queue_select_test.dart` | Shuffle all starting at a random song with a new order each time, Play next playing the queued file (normal and smart shuffle; checked by file length), a shuffled queue stopping at its end and Next not wrapping there with Repeat off, Select all in a filtered Library → Songs, bulk actions disabled when a search hides every picked song |
 | `shuffle_transition_test.dart` | natural song changes in shuffle and smart shuffle go straight to the planned next song, a volume change during a smart shuffle fade is kept (drives the audio handler, ~2.5 min) |
+| `delete_from_server_test.dart` | Delete from server with a real companion: a slow delete from a filtered Library → Songs finishes after its row is gone and Navidrome purges the song; a refused (HTTP 403) delete keeps the song, shows the server's reason and is logged; a delete from the album page drops the row. Skipped without the companion defines (below) |
+| `qa_v1_18_3_test.dart` | Undo snackbars on the player time out and end when it closes; lyrics keep the active line on screen (opened paused mid-song, long seeks over wrapped lines, the Follow timeout), a repeated chorus shows no raw timestamps, untimed lyrics say so (lyrics are seeded into the cache, no network); song and recommendation menus scroll to their last choices at 420x640; Linux: the sidebar search filters Liked songs in place. With the companion defines: a Deezer import crediting a guest artist gets its like with no screen following it, the preview's heart stays full, a failed import shows its reason and Retry |
 | `text_overflow_tour_test.dart` | walks every main screen with the "Long Names" library and fails on any layout overflow |
 
 Shared helpers are in `integration_test/helpers.dart` (`connectIfNeeded`, `tapVisible`,

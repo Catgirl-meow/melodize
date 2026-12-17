@@ -106,7 +106,12 @@ class NavidromeNativeClient {
 
 // Waits for the rescan that follows a delete to flag [songIds] as missing,
 // then purges them. Retries a few times because Navidrome may still be busy
-// with an earlier scan when the delete happens. Never throws.
+// with an earlier scan when the delete happens.
+//
+// Throws when a request fails (e.g. the user is not a Navidrome admin) or
+// when the songs are still not flagged after [attempts] rescans: the files
+// are gone from disk, but Navidrome keeps ghost entries the caller must
+// tell the user about.
 Future<void> purgeDeletedSongs({
   required SubsonicClient subsonic,
   required NavidromeNativeClient native,
@@ -115,20 +120,17 @@ Future<void> purgeDeletedSongs({
   int attempts = 4,
 }) async {
   if (songIds.isEmpty) return;
-  try {
-    for (var attempt = 0; attempt < attempts; attempt++) {
+  for (var attempt = 0; attempt < attempts; attempt++) {
+    await Future.delayed(pollInterval);
+    // Wait out the scan (at most ~2 minutes per attempt).
+    for (var i = 0; i < 60 && await subsonic.isScanning(); i++) {
       await Future.delayed(pollInterval);
-      // Wait out the scan (at most ~2 minutes per attempt).
-      for (var i = 0; i < 60 && await subsonic.isScanning(); i++) {
-        await Future.delayed(pollInterval);
-      }
-      if (await native.removeMissingFiles(songIds)) return;
-      // Not flagged yet: the scan that ran may have started before the file
-      // was gone. Ask for another one.
-      await subsonic.startScan();
     }
-  } catch (_) {
-    // Non-fatal: the song is still gone from disk; only Navidrome's
-    // missing-files list keeps a ghost entry.
+    if (await native.removeMissingFiles(songIds)) return;
+    // Not flagged yet: the scan that ran may have started before the file
+    // was gone. Ask for another one.
+    await subsonic.startScan();
   }
+  throw Exception('Navidrome had not flagged the song as missing after '
+      '$attempts rescans');
 }

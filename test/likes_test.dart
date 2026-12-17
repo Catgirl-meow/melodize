@@ -114,6 +114,63 @@ void main() {
       expect(m.single.$2.id, 'a');
     });
 
+    test('an imported file crediting more (or fewer) artists still matches',
+        () {
+      // Deezer had "Lumen Drift"; the imported file credits a guest, and
+      // the other way round. An exact-only match left these waiting forever.
+      final library = [
+        _song('g', 'Shared Horizon', artist: 'Lumen Drift • Kaito Ren'),
+        _song('h', 'Glass Tide (feat. Ana)', artist: 'Ana, Satellite Ghosts'),
+      ];
+      final m = matchPendingLikes([
+        (deezerId: 1, title: 'Shared Horizon', artist: 'Lumen Drift'),
+        (deezerId: 2, title: 'Glass Tide', artist: 'Satellite Ghosts'),
+        (deezerId: 3, title: 'Shared Horizon', artist: 'Someone Else'),
+      ], library);
+      expect({for (final (p, s) in m) p.deezerId: s.id}, {1: 'g', 2: 'h'});
+    });
+
+    test('likes left waiting on a real server (Dec 2026) now match', () {
+      // Pending on the user's PC, imported with the full credit, never starred.
+      final library = [
+        _song('a', 'MONTAGEM POLYCHROME HARDSTYLE (Ultra Slowed)',
+            artist: 'NTLXSQ? • ?VLNS? • RONVXER • vxnrsh'),
+        _song('b', 'FUNK MONOCLE (Ultra Slowed)', artist: 'Raiden • TRXSHBXY'),
+        _song('c', 'SPOOKY 2 (Super Slowed)',
+            artist: 'fennecxx • Dj Alex • DJ Samir'),
+      ];
+      final m = matchPendingLikes([
+        (
+          deezerId: 4402518771,
+          title: 'MONTAGEM POLYCHROME HARDSTYLE (Ultra Slowed)',
+          artist: 'NTLXSQ?'
+        ),
+        (
+          deezerId: 4153580332,
+          title: 'FUNK MONOCLE (Ultra Slowed)',
+          artist: 'Raiden'
+        ),
+        (
+          deezerId: 3594436312,
+          title: 'SPOOKY 2 (Super Slowed)',
+          artist: 'fennecxx'
+        ),
+      ], library);
+      expect({for (final (p, s) in m) p.deezerId: s.id},
+          {4402518771: 'a', 4153580332: 'b', 3594436312: 'c'});
+    });
+
+    test('an exact match wins over an artist-overlap one', () {
+      final library = [
+        _song('guest', 'Shared Horizon', artist: 'Lumen Drift • Kaito Ren'),
+        _song('exact', 'Shared Horizon', artist: 'Lumen Drift'),
+      ];
+      final m = matchPendingLikes(
+          [(deezerId: 1, title: 'Shared Horizon', artist: 'Lumen Drift')],
+          library);
+      expect(m.single.$2.id, 'exact');
+    });
+
     test('never matches another Deezer track', () {
       final m = matchPendingLikes(
           [(deezerId: 1, title: 'X', artist: 'Y')], [_deezer(1, 'X', 'Y')]);
@@ -220,6 +277,72 @@ void main() {
       expect(c.read(likesProvider), contains('3'));
       expect(await db.getPendingLikes(), isEmpty);
       expect(c.read(isLikedProvider(rec.id)), isFalse);
+      // The preview's heart stays full: its like now lives on song 3.
+      expect(c.read(songLikedProvider(likeKeyOf(rec))), isTrue);
+    });
+
+    test('an import crediting a guest still gets the like', () async {
+      final c = await container();
+      final rec = _deezer(98, 'Shared Horizon', 'Lumen Drift');
+      await c.read(likesProvider.notifier).likeRecommendation(rec);
+      server.library = [
+        ...server.library,
+        _song('7', 'Shared Horizon', artist: 'Lumen Drift • Kaito Ren'),
+      ];
+      c.invalidate(allSongsProvider);
+      await _settle(c);
+      expect(c.read(likesProvider), contains('7'));
+      expect(await db.getPendingLikes(), isEmpty);
+    });
+
+    test('a pending like whose song is liked is not listed as waiting',
+        () async {
+      final c = await container();
+      c.listen(waitingLikesProvider, (_, __) {});
+      await c
+          .read(likesProvider.notifier)
+          .likeRecommendation(_deezer(97, 'Field Notes', 'The Paper Kites'));
+      await c
+          .read(likesProvider.notifier)
+          .likeRecommendation(_deezer(96, 'Not Here Yet', 'Nobody'));
+      server.starred.add('2'); // "Field Notes" is in the library, liked
+      c.invalidate(allSongsProvider);
+      await _settle(c);
+      expect(c.read(waitingLikesProvider).value!.map((p) => p.deezerId),
+          [96]);
+    });
+
+    testWidgets(
+        'the heart on an imported preview unstars the library song, '
+        'without a second import', (tester) async {
+      server.starred.add('1'); // "Tokyo Rain" by Kaito Ren, already liked
+      final c = await tester.runAsync(container);
+      final rec = _deezer(95, 'Tokyo Rain', 'Kaito Ren');
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: c!,
+        child: MaterialApp(home: Scaffold(body: LikeButton(song: rec))),
+      ));
+      await tester.runAsync(() => _settle(c));
+      await tester.pump();
+      expect(find.byTooltip('Unlike'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.byType(IconButton));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pump();
+      expect(server.starred, isEmpty);
+      expect(await tester.runAsync(db.getPendingLikes), isEmpty);
+      expect(find.byTooltip('Like'), findsOneWidget);
+
+      // Liking it again stars the library song instead of importing it.
+      await tester.runAsync(() async {
+        await tester.tap(find.byType(IconButton));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pump();
+      expect(server.starred, {'1'});
+      expect(await tester.runAsync(db.getPendingLikes), isEmpty);
     });
 
     test('a pending like whose star fails is kept for the next sync',

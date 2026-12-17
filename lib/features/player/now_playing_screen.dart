@@ -282,6 +282,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
 
     _sheetOpen.value = true;
     showModalBottomSheet(
+      isScrollControlled: true,
       context: context,
       barrierColor: Colors.transparent,
       backgroundColor: Colors.transparent,
@@ -296,7 +297,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
           borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
           clipBehavior: Clip.hardEdge,
           child: SafeArea(
-            child: Column(
+            child: SingleChildScrollView(
+                child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Padding(
@@ -327,7 +329,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                     },
                   ),
               ],
-            ),
+            )),
           ),
         ));
       },
@@ -515,11 +517,13 @@ class _TopBarState extends ConsumerState<_TopBar> with DownloadPollingMixin {
     final scheme = Theme.of(context).colorScheme;
 
     showModalBottomSheet(
+      isScrollControlled: true,
       context: context,
       useRootNavigator: true,
       showDragHandle: true,
       builder: (sheetCtx) => SafeArea(
-        child: Column(
+        child: SingleChildScrollView(
+            child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             // Song header — confirms which track the menu acts on.
@@ -567,7 +571,7 @@ class _TopBarState extends ConsumerState<_TopBar> with DownloadPollingMixin {
             ),
             if (isPreview)
               Consumer(builder: (_, ref, __) {
-                final liked = ref.watch(isLikedProvider(song.id));
+                final liked = ref.watch(songLikedProvider(likeKeyOf(song)));
                 return ListTile(
                   leading: Icon(
                       liked
@@ -642,7 +646,7 @@ class _TopBarState extends ConsumerState<_TopBar> with DownloadPollingMixin {
               ),
             const SizedBox(height: 8),
           ],
-        ),
+        )),
       ),
     );
   }
@@ -1505,8 +1509,8 @@ class _LyricsPageState extends ConsumerState<_LyricsPage> {
   // Track the previous song so we can reset state on song change.
   String _prevSongId = '';
 
-  void _onPosition(Duration position) {
-    if (_syncedLines.isEmpty) return;
+  /// Index of the line playing at [position] (the last one that started).
+  int _lineAt(Duration position) {
     int lo = 0, hi = _syncedLines.length - 1, current = 0;
     while (lo <= hi) {
       final mid = (lo + hi) >> 1;
@@ -1517,6 +1521,19 @@ class _LyricsPageState extends ConsumerState<_LyricsPage> {
         hi = mid - 1;
       }
     }
+    return current;
+  }
+
+  /// The player's position right now. The position stream only reports
+  /// changes, so a page opened while paused would otherwise never learn it.
+  Duration _playerPosition() =>
+      ref.read(audioHandlerNotifierProvider)?.player.position ??
+      ref.read(positionStreamProvider).valueOrNull ??
+      Duration.zero;
+
+  void _onPosition(Duration position) {
+    if (_syncedLines.isEmpty) return;
+    final current = _lineAt(position);
     if (current == _currentLine) return;
     setState(() => _currentLine = current);
 
@@ -1550,49 +1567,72 @@ class _LyricsPageState extends ConsumerState<_LyricsPage> {
     _scrollToEstimatedLine(target);
   }
 
-  /// Scrolls toward an estimated offset for a row that isn't built yet, then
-  /// re-aligns precisely once the row is laid out near the viewport.
-  void _scrollToEstimatedLine(int target) {
-    // Average height of a lyric row (padding + headline-scale text).
-    const rowExtent = 68.0;
+  /// Scrolls toward a row that isn't built yet, then aligns it once it is.
+  ///
+  /// Wrapped lines make rows tall and uneven, so a fixed row height lands
+  /// far off (lines 13-17 on screen with line 30 playing). Each step jumps
+  /// by the height of the rows that *are* built, measured, and repeats until
+  /// the target row exists.
+  void _scrollToEstimatedLine(int target, {int step = 0}) {
+    if (!mounted || !_scrollCtrl.hasClients) return;
+    if (target >= _lineKeys.length) return;
+    final ctx = _lineKeys[target].currentContext;
+    if (ctx != null && ctx.mounted) {
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.35,
+        duration: Motion.glide.duration,
+        curve: Motion.glide.curve,
+      );
+      return;
+    }
+    if (step >= 8) return;
+    // Built rows: their indices and the scroll offset of their tops.
     final position = _scrollCtrl.position;
-    final estimated = (target * rowExtent +
-            rowExtent / 2 -
-            position.viewportDimension * 0.35)
+    final viewport = context.findRenderObject();
+    int? first, last;
+    double? firstTop, lastBottom;
+    for (var i = 0; i < _lineKeys.length; i++) {
+      final box = _lineKeys[i].currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || viewport == null) continue;
+      final top = box.localToGlobal(Offset.zero, ancestor: viewport).dy +
+          position.pixels;
+      first ??= i;
+      firstTop ??= top;
+      last = i;
+      lastBottom = top + box.size.height;
+    }
+    double estimated;
+    if (first == null || last == null || last == first) {
+      estimated = target * 88.0;
+    } else {
+      final rowExtent = (lastBottom! - firstTop!) / (last - first + 1);
+      estimated = target > last
+          ? lastBottom + (target - last - 1) * rowExtent
+          : firstTop - (first - target) * rowExtent;
+    }
+    final offset = (estimated - position.viewportDimension * 0.35)
         .clamp(0.0, position.maxScrollExtent)
         .toDouble();
-    _scrollCtrl
-        .animateTo(
-          estimated,
-          duration: Motion.glide.duration,
-          curve: Motion.glide.curve,
-        )
-        .whenComplete(() {
-          // The row should now be within the cache extent of the estimate.
-          // Give up silently if it still isn't (e.g. wrapped lines) rather
-          // than re-estimating forever.
-          if (!mounted || !_scrollCtrl.hasClients) return;
-          if (target >= _lineKeys.length) return;
-          // Re-read the context after the animation; it may have been
-          // rebuilt (and is guarded by its own mounted check).
-          final ctx = _lineKeys[target].currentContext;
-          if (ctx == null || !ctx.mounted) return;
-          Scrollable.ensureVisible(
-            ctx,
-            alignment: 0.35,
-            duration: Motion.glide.duration,
-            curve: Motion.glide.curve,
-          );
-        });
+    _scrollCtrl.jumpTo(offset);
+    final generation = _lyricsGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (generation != _lyricsGeneration) return;
+      _scrollToEstimatedLine(target, step: step + 1);
+    });
   }
 
   /// Called when the user manually scrolls the lyrics list.
   void _onUserScroll() {
     if (!_userScrolled) setState(() => _userScrolled = true);
     _userScrollResetTimer?.cancel();
-    // Re-enable auto-follow after 4 seconds of no manual scrolling.
+    // Re-enable auto-follow after 4 seconds of no manual scrolling, and
+    // bring the active line back: following without scrolling there left
+    // the reader somewhere else with no button to return.
     _userScrollResetTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) setState(() => _userScrolled = false);
+      if (!mounted) return;
+      setState(() => _userScrolled = false);
+      _scrollToLine(_currentLine);
     });
   }
 
@@ -1693,6 +1733,14 @@ class _LyricsPageState extends ConsumerState<_LyricsPage> {
               (_) => GlobalKey(),
             );
             _lyricsGeneration++;
+            // Start on the line playing now, not the first one (opening the
+            // page paused mid-song highlighted line 1).
+            _currentLine = _lineAt(_playerPosition());
+            final generation = _lyricsGeneration;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || generation != _lyricsGeneration) return;
+              if (!_userScrolled) _scrollToLine(_currentLine);
+            });
           }
 
           return NotificationListener<ScrollNotification>(
@@ -1768,12 +1816,37 @@ class _LyricsPageState extends ConsumerState<_LyricsPage> {
               ),
             ),
             child: SingleChildScrollView(
-              child: Text(
-                result.plain ?? '',
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: fg,
-                      height: 1.65,
-                    ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Untimed lyrics look like broken sync unless the page
+                  // says there is no timing to follow.
+                  Row(
+                    key: const Key('lyrics-not-synced'),
+                    children: [
+                      Icon(Icons.timer_off_outlined,
+                          size: 16, color: fg.withValues(alpha: 0.7)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Not synced: no timing for these lyrics',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelMedium
+                              ?.copyWith(color: fg.withValues(alpha: 0.7)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    result.plain ?? '',
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          color: fg,
+                          height: 1.65,
+                        ),
+                  ),
+                ],
               ),
             ),
           ),

@@ -15,6 +15,7 @@ import '../../shared/widgets/section_header.dart';
 import '../../shared/widgets/song_selection.dart';
 import '../../shared/widgets/song_tile.dart';
 import '../playlists/playlist_dialogs.dart';
+import 'library_views.dart' show librarySongsMatching;
 import '../player/page_mini_player.dart';
 import '../../shared/widgets/collection_app_bar.dart';
 
@@ -36,6 +37,10 @@ class SongCollectionScreen extends ConsumerStatefulWidget {
   /// Shown when the songs are empty but [extraSlivers] has content.
   final bool Function(WidgetRef ref)? hasExtra;
 
+  /// Filters the songs (Library's sidebar search, on wide windows). Empty
+  /// shows them all.
+  final String query;
+
   const SongCollectionScreen({
     super.key,
     required this.title,
@@ -46,6 +51,7 @@ class SongCollectionScreen extends ConsumerStatefulWidget {
     required this.empty,
     this.extraSlivers,
     this.hasExtra,
+    this.query = '',
   });
 
   @override
@@ -74,7 +80,9 @@ class _SongCollectionScreenState extends ConsumerState<SongCollectionScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final async = widget.watchSongs(ref);
+    final query = widget.query.trim();
+    final async = widget.watchSongs(ref).whenData((all) =>
+        query.isEmpty ? all : librarySongsMatching(query, all));
     final songs = async.valueOrNull ?? const <Song>[];
     final selecting = _selection.active;
     final handler = ref.read(audioHandlerNotifierProvider);
@@ -124,7 +132,18 @@ class _SongCollectionScreenState extends ConsumerState<SongCollectionScreen> {
                 appBar,
                 if (songs.isEmpty && !hasExtra)
                   SliverFillRemaining(
-                      hasScrollBody: false, child: widget.empty),
+                      hasScrollBody: false,
+                      child: query.isEmpty
+                          ? widget.empty
+                          : Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text('Nothing matches "$query"',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                        color: scheme.onSurfaceVariant)),
+                              ),
+                            )),
                 if (songs.isNotEmpty) ...[
                   SliverToBoxAdapter(
                     child: Padding(
@@ -213,11 +232,19 @@ class _SongCollectionScreenState extends ConsumerState<SongCollectionScreen> {
 // Liked songs
 
 class LikedSongsScreen extends StatelessWidget {
-  const LikedSongsScreen({super.key});
+  /// Filters the liked and waiting songs (Library's sidebar search).
+  final String query;
+  const LikedSongsScreen({super.key, this.query = ''});
 
   @override
   Widget build(BuildContext context) {
+    bool matches(PendingLike p) =>
+        query.trim().isEmpty ||
+        librarySongsMatching(query.trim(), [
+          Song(id: '', title: p.title, artist: p.artist, album: p.album)
+        ]).isNotEmpty;
     return SongCollectionScreen(
+      query: query,
       title: 'Liked songs',
       icon: Icons.favorite_rounded,
       watchSongs: (ref) => ref.watch(likedSongsProvider),
@@ -230,12 +257,16 @@ class LikedSongsScreen extends StatelessWidget {
             'with your Navidrome server.',
       ),
       hasExtra: (ref) {
-        final pending = ref.watch(pendingLikesProvider);
-        return pending.hasError || (pending.valueOrNull?.isNotEmpty ?? false);
+        final pending = ref.watch(waitingLikesProvider);
+        return pending.hasError ||
+            (pending.valueOrNull?.any(matches) ?? false);
       },
       extraSlivers: (context, ref) {
-        final pendingAsync = ref.watch(pendingLikesProvider);
-        final pending = pendingAsync.valueOrNull ?? const <PendingLike>[];
+        final pendingAsync = ref.watch(waitingLikesProvider);
+        final pending = [
+          for (final p in pendingAsync.valueOrNull ?? const <PendingLike>[])
+            if (matches(p)) p
+        ];
         return [
           if (pendingAsync.hasError)
             SliverToBoxAdapter(
@@ -280,15 +311,24 @@ class _PendingLikeTileState extends ConsumerState<PendingLikeTile>
     final like = widget.like;
     final scheme = Theme.of(context).colorScheme;
     final canAdd = ref.watch(companionClientProvider) != null;
+    final import = ref.watch(serverImportsProvider)[like.deezerId];
+    final running = import?.isRunning ?? false;
+    final failed = import != null && !import.isRunning;
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
       leading: CoverArtImage(
           coverArtId: null, externalUrl: like.coverUrl, size: 48),
       title: Text(like.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text('${like.artist} · preview',
-          maxLines: 1,
+      subtitle: Text(
+          running
+              ? '${like.artist} · adding to your library…'
+              : failed
+                  ? "${like.artist} · couldn't add: ${import.error}"
+                  : '${like.artist} · preview',
+          maxLines: failed ? 2 : 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: scheme.onSurfaceVariant)),
+          style: TextStyle(
+              color: failed ? scheme.error : scheme.onSurfaceVariant)),
       onTap: like.previewUrl == null
           ? null
           : () => ref.read(audioHandlerNotifierProvider)?.loadQueue([
@@ -305,17 +345,27 @@ class _PendingLikeTileState extends ConsumerState<PendingLikeTile>
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (canAdd)
+          if (running)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2)),
+            )
+          else if (canAdd)
             TextButton(
               onPressed: () => addDeezerTrackToServer(like.deezerId),
-              child: const Text('Add'),
+              child: Text(failed ? 'Retry' : 'Add'),
             ),
           IconButton(
             tooltip: 'Unlike',
             icon: Icon(Icons.favorite_rounded, color: scheme.primary),
-            onPressed: () => ref
-                .read(likesProvider.notifier)
-                .unlikeRecommendation(like.deezerId),
+            onPressed: () {
+              ref.read(serverImportsProvider.notifier).forget(like.deezerId);
+              ref
+                  .read(likesProvider.notifier)
+                  .unlikeRecommendation(like.deezerId);
+            },
           ),
         ],
       ),
@@ -327,11 +377,14 @@ class _PendingLikeTileState extends ConsumerState<PendingLikeTile>
 // Recently added
 
 class RecentlyAddedScreen extends StatelessWidget {
-  const RecentlyAddedScreen({super.key});
+  /// Filters the songs (Library's sidebar search).
+  final String query;
+  const RecentlyAddedScreen({super.key, this.query = ''});
 
   @override
   Widget build(BuildContext context) {
     return SongCollectionScreen(
+      query: query,
       title: 'Recently added',
       icon: Icons.history_rounded,
       watchSongs: (ref) =>

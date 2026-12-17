@@ -173,4 +173,53 @@ void main() {
     expect(del.method, 'DELETE');
     expect(del.uri.query, isEmpty);
   });
+
+  test('purgeDeletedSongs throws when the song never gets flagged', () async {
+    final nd = _FakeAdapter((o) {
+      if (o.path == '/auth/login') return _json(200, {'token': 'tok'});
+      return missingList(o, {});
+    });
+    final subsonic = SubsonicClient(_config,
+        dio: Dio()
+          ..httpClientAdapter = _FakeAdapter((o) => _json(200, {
+                'subsonic-response': {
+                  'status': 'ok',
+                  'scanStatus': {'scanning': false},
+                }
+              })));
+    await expectLater(
+      purgeDeletedSongs(
+        subsonic: subsonic,
+        native: _client(nd),
+        songIds: ['x'],
+        pollInterval: Duration.zero,
+        attempts: 2,
+      ),
+      throwsA(isA<Exception>()),
+    );
+  });
+
+  test('purgeDeletedSongs passes on a refused purge', () async {
+    final nd = _FakeAdapter((o) {
+      if (o.path == '/auth/login') return _json(200, {'token': 'tok'});
+      return ResponseBody.fromString('no', 403);
+    });
+    final subsonic = SubsonicClient(_config,
+        dio: Dio()
+          ..httpClientAdapter = _FakeAdapter((o) => _json(200, {
+                'subsonic-response': {
+                  'status': 'ok',
+                  'scanStatus': {'scanning': false},
+                }
+              })));
+    await expectLater(
+      purgeDeletedSongs(
+        subsonic: subsonic,
+        native: _client(nd),
+        songIds: ['x'],
+        pollInterval: Duration.zero,
+      ),
+      throwsA(predicate((e) => '$e'.contains('admin'))),
+    );
+  });
 }

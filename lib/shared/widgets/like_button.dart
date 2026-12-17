@@ -38,7 +38,7 @@ class _LikeButtonState extends ConsumerState<LikeButton>
 
   @override
   Widget build(BuildContext context) {
-    final liked = ref.watch(isLikedProvider(widget.song.id));
+    final liked = ref.watch(songLikedProvider(likeKeyOf(widget.song)));
     final scheme = Theme.of(context).colorScheme;
     final fg = widget.color ?? scheme.onSurfaceVariant;
     return Tooltip(
@@ -85,9 +85,21 @@ Future<void> toggleRecommendationLike<T extends ConsumerStatefulWidget>(
   if (deezerId == null) {
     throw ArgumentError.value(song.id, 'song', 'is not a Deezer track');
   }
+  // Once the track is in the library, its like is the library song's star:
+  // toggle that instead of starting (or leaving) a pending like and import.
+  final match = ref.read(
+      libraryMatchProvider((title: song.title, artist: song.artist)));
   try {
     if (liked) {
+      ref.read(serverImportsProvider.notifier).forget(deezerId);
       await likes.unlikeRecommendation(deezerId);
+      if (match != null && ref.read(isLikedProvider(match.id))) {
+        await likes.toggle(match);
+      }
+      return;
+    }
+    if (match != null) {
+      await likes.toggle(match);
       return;
     }
     await likes.likeRecommendation(song);

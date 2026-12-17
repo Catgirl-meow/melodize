@@ -39,6 +39,21 @@ class NotInterestedTile extends StatefulWidget {
 
 class _NotInterestedTileState extends State<NotInterestedTile> {
   bool _open = false;
+  final _choiceKey = GlobalKey();
+
+  void _toggle() {
+    setState(() => _open = !_open);
+    if (!_open) return;
+    // In a short window the choice opens below the menu's visible part:
+    // scroll it in once it has grown.
+    Future<void>.delayed(Motion.standard.duration, () {
+      final ctx = _choiceKey.currentContext;
+      if (!mounted || ctx == null || !ctx.mounted) return;
+      Scrollable.ensureVisible(ctx,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          duration: Motion.short.duration);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +65,7 @@ class _NotInterestedTileState extends State<NotInterestedTile> {
           leading: Icon(Icons.block_rounded, color: scheme.error),
           title: Text('Not interested', style: TextStyle(color: scheme.error)),
           subtitle: Text(widget.subtitle),
-          onTap: () => setState(() => _open = !_open),
+          onTap: _toggle,
         ),
         AnimatedSize(
           duration: Motion.standard.duration,
@@ -58,6 +73,7 @@ class _NotInterestedTileState extends State<NotInterestedTile> {
           child: !_open
               ? const SizedBox(width: double.infinity)
               : Padding(
+                  key: _choiceKey,
                   padding: const EdgeInsets.fromLTRB(72, 0, 16, 8),
                   child: SizedBox(
                     width: double.infinity,
