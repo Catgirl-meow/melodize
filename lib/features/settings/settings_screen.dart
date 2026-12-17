@@ -592,15 +592,19 @@ class _CompanionSettingsScreen extends ConsumerWidget {
                     builder: (_) => _TextSettingScreen(
                       title: 'Companion URL',
                       initialValue: initialValue,
-                      hintText: 'https://your-navidrome-server.example.com',
+                      hintText: 'https://music.example.com/companion',
                       helperText:
-                          'Same URL as Navidrome, with no /companion suffix',
+                          'Include the sub-path if your proxy uses one',
                       keyboardType: TextInputType.url,
                       // Empty clears the companion URL.
                       validator: (value) =>
                           value.isEmpty ? null : serverUrlError(value),
                       description:
-                          'If you use an nginx/Caddy mux, the companion usually shares the same base URL as your Navidrome server.',
+                          'Where your reverse proxy serves the companion: a '
+                          'sub-path such as https://music.example.com/companion, '
+                          'its own subdomain, or the Navidrome URL itself when '
+                          'the proxy routes the companion\'s /health and /api '
+                          'paths there.',
                       onSaved: (value) {
                         ref.read(preferencesNotifierProvider.notifier).update(
                               prefs.copyWith(companionUrl: value.trim()),

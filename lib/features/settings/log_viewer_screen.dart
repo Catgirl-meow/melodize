@@ -4,10 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/errors/app_log.dart';
+import '../../core/utils/platform_info.dart';
 import '../../shared/utils/snack.dart';
 
 /// Settings → Debug → Logs: the app log ([AppLog]), newest at the bottom,
-/// with a filter, copy-to-clipboard and clear.
+/// with a filter, copy-to-clipboard and clear. "Earlier runs" adds what
+/// previous launches wrote to `melodize.log`, so a failure from before a
+/// restart can still be read.
 class LogViewerScreen extends StatefulWidget {
   const LogViewerScreen({super.key});
 
@@ -20,6 +23,7 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
   final _filter = TextEditingController();
   StreamSubscription<void>? _sub;
   List<LogEntry> _entries = AppLog.entries;
+  bool _showEarlier = false;
 
   @override
   void initState() {
@@ -59,8 +63,21 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
     ];
   }
 
+  /// Lines of earlier runs, already formatted, filtered like the entries.
+  List<String> get _visibleEarlier {
+    if (!_showEarlier || AppLog.previousRuns.isEmpty) return const [];
+    final q = _filter.text.trim().toLowerCase();
+    return [
+      for (final line in AppLog.previousRuns.split('\n'))
+        if (q.isEmpty || line.toLowerCase().contains(q)) line,
+    ];
+  }
+
   Future<void> _copy() async {
-    final text = _visible.map((e) => e.format()).join('\n');
+    final text = [
+      ..._visibleEarlier,
+      ..._visible.map((e) => e.format()),
+    ].join('\n');
     await Clipboard.setData(ClipboardData(text: text));
     if (mounted) showStyledSnack(context, 'Log copied');
   }
@@ -70,6 +87,8 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final visible = _visible;
+    final earlier = _visibleEarlier;
+    final total = earlier.length + visible.length;
     final mono = text.bodySmall?.copyWith(
       fontFamily: 'monospace',
       fontFamilyFallback: const ['DejaVu Sans Mono', 'Noto Sans Mono'],
@@ -79,10 +98,20 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
       appBar: AppBar(
         title: const Text('Logs'),
         actions: [
+          if (AppLog.previousRuns.isNotEmpty)
+            IconButton(
+              tooltip: _showEarlier ? 'Hide earlier runs' : 'Earlier runs',
+              isSelected: _showEarlier,
+              icon: const Icon(Icons.history_rounded),
+              onPressed: () {
+                setState(() => _showEarlier = !_showEarlier);
+                _jumpToEnd();
+              },
+            ),
           IconButton(
             tooltip: 'Copy',
             icon: const Icon(Icons.copy_rounded),
-            onPressed: visible.isEmpty ? null : _copy,
+            onPressed: total == 0 ? null : _copy,
           ),
           IconButton(
             tooltip: 'Clear',
@@ -114,15 +143,22 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: SelectableText(
-                'Also saved to ${AppLog.filePath}',
+                // Android app storage can't be opened from a file manager,
+                // so its path would only be a dead end there.
+                isMobilePlatform
+                    ? 'Kept across restarts (Earlier runs). Use Copy to '
+                        'share it.'
+                    : 'Also saved to ${AppLog.filePath}',
                 style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ),
           Expanded(
-            child: visible.isEmpty
+            child: total == 0
                 ? Center(
                     child: Text(
-                      _entries.isEmpty ? 'Nothing logged yet' : 'No matches',
+                      _entries.isEmpty && !_showEarlier
+                          ? 'Nothing logged yet'
+                          : 'No matches',
                       style: text.bodyMedium
                           ?.copyWith(color: scheme.onSurfaceVariant),
                     ),
@@ -131,17 +167,23 @@ class _LogViewerScreenState extends State<LogViewerScreen> {
                     child: ListView.builder(
                       controller: _scroll,
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                      itemCount: visible.length,
+                      itemCount: total,
                       itemBuilder: (context, i) {
-                        final e = visible[i];
-                        final bad = _looksLikeError(e.message);
+                        final old = i < earlier.length;
+                        final line = old
+                            ? earlier[i]
+                            : visible[i - earlier.length].format();
+                        final bad = _looksLikeError(line);
+                        final style = old
+                            ? mono?.copyWith(color: scheme.onSurfaceVariant)
+                            : mono;
                         return Padding(
                           padding: const EdgeInsets.symmetric(vertical: 2),
                           child: Text(
-                            e.format(),
+                            line,
                             style: bad
-                                ? mono?.copyWith(color: scheme.error)
-                                : mono,
+                                ? style?.copyWith(color: scheme.error)
+                                : style,
                           ),
                         );
                       },

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -49,6 +50,13 @@ class AppLog {
   /// Fires after each new entry and after [clear].
   static Stream<void> get changes => _changes.stream;
 
+  /// The end of `melodize.log` as it was when this run started (earlier
+  /// runs of the app), at most [maxPreviousBytes]. Empty before
+  /// [attachFile] and on a first run.
+  static String get previousRuns => _previousRuns;
+  static String _previousRuns = '';
+  static const maxPreviousBytes = 128 * 1024;
+
   /// Absolute path of the log file, once [attachFile] has run.
   static String? get filePath => _path;
 
@@ -84,8 +92,11 @@ class AppLog {
   static Future<void> attachFile(Directory dir) async {
     if (_sink != null) return;
     final file = File(p.join(dir.path, fileName));
-    if (await file.exists() && await file.length() > maxFileBytes) {
-      await file.rename('${file.path}.1');
+    if (await file.exists()) {
+      _previousRuns = await _readTail(file, maxPreviousBytes);
+      if (await file.length() > maxFileBytes) {
+        await file.rename('${file.path}.1');
+      }
     }
     final sink = file.openWrite(mode: FileMode.append);
     _path = file.path;
@@ -95,6 +106,31 @@ class AppLog {
       sink.writeln(e.format());
     }
     _sink = sink;
+  }
+
+  static Future<String> _readTail(File file, int maxBytes) async {
+    try {
+      final raf = await file.open();
+      try {
+        final length = await raf.length();
+        final start = length > maxBytes ? length - maxBytes : 0;
+        await raf.setPosition(start);
+        var text = utf8.decode(await raf.read(length - start),
+            allowMalformed: true);
+        // Drop the partial first line of a cut-off tail.
+        if (start > 0) {
+          final nl = text.indexOf('\n');
+          text = nl < 0 ? '' : text.substring(nl + 1);
+        }
+        return text.trimRight();
+      } finally {
+        await raf.close();
+      }
+    } catch (e) {
+      final msg = '[Log] could not read earlier runs from ${file.path}: $e';
+      _add(redact(msg));
+      return '';
+    }
   }
 
   /// Add one entry. Secrets in [message] are redacted.
@@ -145,5 +181,6 @@ class AppLog {
     await _sink?.close();
     _sink = null;
     _path = null;
+    _previousRuns = '';
   }
 }

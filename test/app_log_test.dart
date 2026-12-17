@@ -78,4 +78,14 @@ void main() {
     expect(await File('${file.path}.1').length(), AppLog.maxFileBytes + 1);
     expect(await file.length(), lessThan(1000));
   });
+
+  test('keeps earlier runs readable after a restart', () async {
+    final dir = await Directory.systemTemp.createTemp('applog');
+    addTearDown(() => dir.delete(recursive: true));
+    await File('${dir.path}/${AppLog.fileName}')
+        .writeAsString('2026-12-16 10:00:00.000  [Delete] failed: HTTP 403\n');
+    await AppLog.attachFile(dir);
+    expect(AppLog.previousRuns, contains('[Delete] failed: HTTP 403'));
+    expect(AppLog.entries, isEmpty);
+  });
 }
