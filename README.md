@@ -35,7 +35,7 @@ and downloading Deezer tracks into the library. Melodize works fully without it.
 
 ## Install
 
-Download the APK (Android 8+) or the Linux tarball from
+Download the APK (Android 8+) or the Linux tarball (x64 or arm64) from
 [Releases](https://github.com/Catgirl-meow/melodize/releases), then enter your server URL,
 username and password. Linux needs libmpv.
 Details per platform: [docs/INSTALL.md](docs/INSTALL.md).

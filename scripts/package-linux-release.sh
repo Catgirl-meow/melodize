@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Package Linux release bundle into tar.gz for GitHub Releases.
-# Usage: ./scripts/package-linux-release.sh
+# Usage: ./scripts/package-linux-release.sh [x64|arm64]   (default: this machine's arch)
 # Run from project root. Requires: flutter build linux --release already done.
 # For a release, build with ./scripts/build-linux-release.sh instead, which builds
 # in a container and then calls this script.
@@ -10,9 +10,14 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 version="$(grep '^version:' pubspec.yaml | sed 's/version: //' | sed 's/+.*//')"
-archive="melodize-v${version}-linux-x64.tar.gz"
+case "${1:-$(uname -m)}" in
+  x64|x86_64) arch=x64 ;;
+  arm64|aarch64) arch=arm64 ;;
+  *) echo "ERROR: unsupported architecture: ${1:-$(uname -m)}"; exit 1 ;;
+esac
+archive="melodize-v${version}-linux-${arch}.tar.gz"
 
-build_dir="build/linux/x64/release"
+build_dir="build/linux/${arch}/release"
 bundle_dir="${build_dir}/bundle"
 
 if [ ! -d "$bundle_dir" ]; then
@@ -21,12 +26,16 @@ if [ ! -d "$bundle_dir" ]; then
   exit 1
 fi
 
-# Refuse to ship a bundle that won't start on ordinary x86-64 machines:
-# nothing may require more than x86-64-v2, or a glibc newer than max_glibc.
+# Refuse to ship a bundle that won't start on ordinary machines: nothing may
+# require more than x86-64-v2 (x64), or a glibc newer than max_glibc.
 max_glibc="2.35"
 bad=0
 while IFS= read -r -d '' f; do
   file -b "$f" | grep -q '^ELF' || continue
+  if [ "$arch" = arm64 ] && ! file -b "$f" | grep -q 'ARM aarch64'; then
+    echo "ERROR: ${f} is not an aarch64 binary: $(file -b "$f")"
+    bad=1
+  fi
   if readelf -n "$f" | grep 'ISA needed' | grep -qE 'x86-64-v[34]'; then
     echo "ERROR: ${f} is marked as needing $(readelf -n "$f" | grep -o 'x86-64-v[34]' | tail -1)"
     bad=1
