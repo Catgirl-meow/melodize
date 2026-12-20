@@ -50,4 +50,4 @@ rm -rf build/linux
            /flutter/bin/flutter pub get &&
            /flutter/bin/flutter build linux --release'
 
-./scripts/package-linux-release.sh
+./scripts/package-linux-release.sh x64

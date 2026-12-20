@@ -12,6 +12,10 @@ settings and downloads.
 
 ## Linux
 
+Two tarballs: `linux-x64` for ordinary PCs and `linux-arm64` for aarch64 devices (Linux phones
+such as postmarketOS or Arch Linux ARM ones, Raspberry Pi 4/5 with a 64-bit OS, other ARM
+boards). Both need glibc 2.35 or newer (Ubuntu 22.04 era); musl distros are not supported.
+
 Melodize plays audio through **libmpv**, so install it first:
 
 | Distro | Command |
@@ -25,7 +29,7 @@ Then unpack the release and run it:
 
 ```sh
 mkdir -p ~/melodize
-tar -xzf melodize-*-linux-x64.tar.gz -C ~/melodize --strip-components=1
+tar -xzf melodize-*-linux-x64.tar.gz -C ~/melodize --strip-components=1   # or ...-linux-arm64.tar.gz
 ~/melodize/melodize
 ```
 
@@ -45,7 +49,12 @@ Flutter 3.44 (the repo expects it at `./flutter/`, but a system Flutter works to
 | Android | Android SDK | `flutter build apk` | `build/app/outputs/flutter-apk/` |
 | Linux | GTK 3 headers, CMake, Ninja, clang, libmpv-dev | `flutter build linux --release` | `build/linux/x64/release/bundle/` |
 
-`scripts/package-linux-release.sh` packs the Linux bundle into the release tarball.
+`scripts/package-linux-release.sh [x64|arm64]` packs the Linux bundle into the release tarball;
+`scripts/build-linux-release.sh` builds the x64 one in an Ubuntu 22.04 container. Flutter cannot
+cross-compile Linux arm64 from x64, so the arm64 tarball is built natively by the
+`Linux arm64` GitHub Actions workflow (`.github/workflows/linux-arm64.yml`), which attaches it
+to every published release. On an arm64 machine, `flutter build linux --release` writes to
+`build/linux/arm64/release/bundle/`.
 
 ## Deezer
 
